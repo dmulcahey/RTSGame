@@ -83,7 +83,11 @@ namespace Crossing
                 clock.CanWait(game, 0, clock.Next + frequency - 1, false) &&
                 !clock.CanWait(game, 0, clock.Next + frequency, false), "Paused changes or heartbeat");
             Order(game, 0, Maneuver.Concede, 0);
-            Require(!clock.CanWait(game, 0, clock.Next, false), "Final report deferred");
+            bool finalDeferred=clock.CanWait(game, 0, clock.Next, false);
+            Require(!finalDeferred, "Final report deferred");
+            Scenario.ObserveDirectOutcome("HOST_CADENCE","seat-cadence",
+                new { Aligned=aligned, Staggered=total, AlignedPeak=alignedPeak, StaggeredPeak=peak,
+                    Notices=lines.Length, FinalDeferred=finalDeferred });
 
             // Inject clock pressure in fractions of one budget, never elapsed
             // measurements. Real staged operations below verify authority and
@@ -344,6 +348,10 @@ namespace Crossing
             Require(recovered > 0 && recovered <= bound &&
                 (duration == 1 ? peakStride == 1 && reports == seats * polls :
                     peakStride == 4 && reports < seats * polls), $"Unbounded or ineffective {name} recovery={recovered} stride={peakStride} reports={reports}/{seats*polls}");
+            Scenario.ObserveDirectOutcome("HOST_CADENCE","pressure-"+name,
+                new { StartTick=start, EndTick=game.Tick, ReferenceTick=reference.Tick, Reports=reports,
+                    Seats=seats, PeakStride=peakStride, RecoveryPolls=recovered,
+                    SameReplay=actual.FinalFingerprint==replay.FinalFingerprint });
             Console.WriteLine($"PASS Cadence {name} polls={polls} pressure={duration}x{cost}/{budget} reports={reports}/{seats*polls} " +
                 $"peakStride={peakStride} lostClock={clock.LostClock} recoveryPolls={recovered} fingerprint={actual.FinalFingerprint}");
         }

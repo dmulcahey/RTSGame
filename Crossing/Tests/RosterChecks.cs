@@ -474,6 +474,9 @@ namespace Crossing
             Require(commands == Limit.Walkers && scan.ActorMembership == (Limit.Contacts,0) &&
                 scan.RosterMatches() && scan.SaveState().SequenceEqual(game.SaveState()), "Ordered scan diverged");
             Require(commands>0 && history.AbsoluteInputCount==start+commands,"Full roster journal count changed");
+            Scenario.ObserveOutcome("dense-roster-orders",new { Rows=game.ActorMembership.Field,
+                Commands=commands, Logged=history.AbsoluteInputCount-start, OracleRows=scan.ActorMembership.Field,
+                OracleIndexed=scan.ActorMembership.Indexed });
             var branch = CapacityReplay(history,game);
             Require(branch.ActorMembership == game.ActorMembership && branch.RosterMatches(), "Failed index restoration");
             int id = Own(branch,0,Hull.Worker).Id;
@@ -486,6 +489,8 @@ namespace Crossing
             CapacityStart(rematch);
             Require(rematch.ActorMembership.Indexed==0 && rematch.RosterMatches() &&
                 game.ActorMembership.Field == Limit.Contacts, "New match reused old roster");
+            Scenario.ObserveOutcome("roster-restore-loss-and-rematch",new { Source=game.ActorMembership.Field,
+                Branch=branch.ActorMembership.Field, FreshIndexed=rematch.ActorMembership.Indexed });
             Console.WriteLine($"PASS roster index, sparse IDs, failed insertions, {Limit.Contacts} actors, " +
                 $"{commands} same-tick orders, scan parity, restore, branch, casualty and fresh match");
         }

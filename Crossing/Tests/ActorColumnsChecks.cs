@@ -114,6 +114,8 @@ namespace Crossing
             }
             finally { hot.Close(); }
             Check(allocator.Live==0,"retained native columns");
+            Scenario.ObserveDirectOutcome("ACTOR_COLUMNS",bind ? "dirty-groups-bound" : "dirty-groups-managed",
+                new { Bound=bind, Live=allocator.Live });
         }
 
         // Exercise the same phase list across host storage, late attachment
@@ -429,6 +431,8 @@ namespace Crossing
             }
             finally { hot.Close(); }
             Require(meter.Host.Live==0,"lease leak");
+            Scenario.ObserveDirectOutcome("ACTOR_COLUMNS",bind ? "pose-writes-bound" : "pose-writes-managed",
+                new { Bound=bind, Live=meter.Host.Live, Actors=n });
             Console.WriteLine($"Pose writes bound={bind} tail={n-1} short={(bind?7:0)}");
         }
 
@@ -544,9 +548,13 @@ namespace Crossing
                 "invalid key resolved or displaced a live actor");
             var initial=SaveState();
             var fork=RestoreState(initial,Scale);
-            Check(fork.units.Hot.Resolve(first)==null && fork.SaveState().SequenceEqual(initial),"cross-world handle or cold restore");
+            bool foreignHandle=fork.units.Hot.Resolve(first)!=null;
+            bool coldRestore=fork.SaveState().SequenceEqual(initial);
+            Check(!foreignHandle && coldRestore,"cross-world handle or cold restore");
             fork.CheckActorIdentityArchive();
             fork.CheckPhaseList(this);
+            Scenario.ObserveDirectOutcome("ACTOR_COLUMNS","packed-roster-origin",
+                new { ForeignHandle=foreignHandle, ColdRestore=coldRestore, Rows=hot.Count });
             while(units.Count<2*ActorRoster.IndexFrom) RidgeAdd(actor.Seat,Hull.Worker,(actor.MapX,actor.MapY));
             Verify();
             var tail=units[units.Count-1];
@@ -706,7 +714,7 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        private static void CheckActorIdentityPackets(RidgeMap survey)
+        private static (int Owner,int Observer,int Full,int ObserverLoad) CheckActorIdentityPackets(RidgeMap survey)
         {
             var staged=CapacityGame(CapacityRules(("fog",0)),solo:false,survey:survey);
             CapacityStart(staged);
@@ -772,13 +780,18 @@ namespace Crossing
             Reject("Invalid contact identity.");
             worker.Id=id;
             Require(bytes.SequenceEqual(SeatPacket(staged.View(1))),"Malformed packet changed the source");
+            return (own.PackedBuildingId(mover),other.PackedBuildingId(observed),
+                full.PackedBuildingId(fullMover),filteredMover.Detail.Load);
         }
 
         internal static void ActorColumnsChecks()
         {
             var game=CapacityGame(solo:false);
             CapacityStart(game);
-            Scenario.Isolated(()=>CheckActorIdentityPackets(game.View(0).Layout.Survey));
+            (int Owner,int Observer,int Full,int ObserverLoad) packet=default;
+            Scenario.Isolated(()=>packet=CheckActorIdentityPackets(game.View(0).Layout.Survey));
+            Scenario.ObserveDirectOutcome("ACTOR_COLUMNS","actor-identity-packets",
+                new { packet.Owner, packet.Observer, packet.Full, packet.ObserverLoad });
             game.CheckActorColumns();
             Duel.CheckDirtyGroups(false);
             Duel.CheckDirtyGroups(true);

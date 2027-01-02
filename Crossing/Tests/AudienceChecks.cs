@@ -212,9 +212,15 @@ namespace Crossing
                 try { lens.Cut(draft,0); return true; }
                 catch(InvalidOperationException) { return false; }
             }
-            Require(Admit(seat,fresh.Number) && !Admit(held.View(1),held.Number) &&
-                !Admit(new RidgeWatch(game).Observe(-1),fresh.Number) && lens.Cut(seat,0).IsPublished,
+            bool ownerAccepted=Admit(seat,fresh.Number);
+            bool foreignSeatAccepted=Admit(held.View(1),held.Number);
+            bool fullAccepted=Admit(new RidgeWatch(game).Observe(-1),fresh.Number);
+            bool published=lens.Cut(seat,0).IsPublished;
+            Require(ownerAccepted && !foreignSeatAccepted && !fullAccepted && published,
                 "Valid admission, foreign refusal or Full refusal changed");
+            Scenario.ObserveDirectOutcome("AUDIENCE_HANDOFFS","private-audience-admission",
+                new { Seat=seat.Seat, OwnerAccepted=ownerAccepted, ForeignSeatAccepted=foreignSeatAccepted,
+                    FullAccepted=fullAccepted, Published=published });
             Require(Admit(game.View(0),0),"Direct private report refused");
             bool displayed=DraftDisplayed(), queued=Admit(draft,fresh.Number), stale=Admit(old,held.Number);
             bool stripped=Admit(seat,0);
@@ -246,6 +252,10 @@ namespace Crossing
             finally { retry.Complete(); replayed.Complete(); repeat.Complete(); }
             Require(!displayed && !queued && !stale && !crossed && !stripped,
                 $"Unpublished at Watch={displayed}, unpublished queued={queued}, revoked queued={stale}, foreign queued={crossed}, stripped queued={stripped}");
+            Scenario.ObserveDirectOutcome("AUDIENCE_HANDOFFS","same-tick-revocation-and-origin",
+                new { OldTick=old.Tick, CurrentTick=seat.Tick, RestoredTick=foreign.Tick,
+                    GrantBefore=old.Controls(1), GrantAfter=seat.Controls(1), DraftDisplayed=displayed,
+                    DraftQueued=queued, StaleQueued=stale, RestoredQueued=crossed, StrippedQueued=stripped });
             Console.WriteLine("PASS immutable and current handoffs at Watch and private queue admission");
         }
     }

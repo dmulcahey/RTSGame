@@ -542,9 +542,45 @@ def carrying_case(selector):
     return selector.startswith(CARRYING_PREFIX) and CARRYING_CASE.fullmatch(selector.removeprefix(CARRYING_PREFIX))
 
 
+# The original delegates assert wire, scenario or survey invariants directly.
+# These tickets have no independently timed live transition.
+SIGHT_ROSTER_DIRECT = {
+    f"SIGHTING_GAP.sight.{probe}": "DuelChecks.SightingGapChecks"
+    for probe in ("stationary", "relief-rays", "sensor-reuse", "foundation-loss", "survey-wall", "survey-relocation",
+                  "survey-discovery", "survey-retry", "dense-all", "dense-mixed", "grade-68231W", "grade-68231C",
+                  "grade-615W", "grade-615C", "remapped", "contact-transfer")
+} | {
+    f"ROSTER_WIRE.{probe}": "DuelChecks.RosterWire"
+    for probe in ("capabilities", "outgoing-queue", "seat-claim-bounds", "saved-row-bounds", "paired-live-127",
+                  "paired-live-128", "paired-held-rows", "explicit-live-rows", "explicit-mixed-rows", "solo-channel")
+}
+
+
+NORTH_REPORT_OWNER = "DuelChecks.NorthReportChecks"
+NORTH_REPORT_CASES = ("north-orders", "interleaved-travel", "harvest-surveys", "private-no-grant", "private-shared-sight")
+NORTH_REPORT_ORDERS = "NORTH_REPORT.north-orders"
+MIXED_PUBLICATIONS = {
+    "AUDIENCE_HANDOFFS": ("DuelChecks.AudienceHandoffs", ("private-audience-admission", "same-tick-revocation-and-origin")),
+    "PUBLICATION": ("PublicationChecks.Run", ("private-opening-and-parallel-readers", "failed-reader-retry-and-held-transfer")),
+}
+
+MIXED_ENGINE_CONTROLS = {
+    "ACTOR_COLUMNS": ("DuelChecks.ActorColumnsChecks", ("actor-identity-packets", "packed-roster-origin", "dirty-groups-managed", "dirty-groups-bound", "pose-writes-managed", "pose-writes-bound")),
+    "CANDIDATE_KERNEL": ("CandidateKernelChecks.Run", ("live-kernel-parity", "ordered-kernel-column-release")),
+    "HOST_CADENCE": ("DuelChecks.HostCadenceChecks", ("seat-cadence", "pressure-destruction", "pressure-mass-orders", "pressure-bridge-loss", "pressure-reinforcements", "pressure-AI", "pressure-combat-checkpoint")),
+    "PUBLICATION_DELTA": ("DuelChecks.IncrementalPublication", ("publication-reuse", "publication-transfer", "private-order-and-retained-lens")),
+}
+MIXED_SCENARIO_CONTROLS = {
+    "SCENARIOS.DuelChecks.DivergenceChecks": ("divergence-command", "divergence-travel-and-reduced-replay"),
+    "SCENARIOS.DuelChecks.RosterChecks": ("dense-roster-orders", "roster-restore-loss-and-rematch"),
+    "SCENARIOS.ScenarioHarnessChecks.Run": ("harness-admission", "prerequisite-retention-retries", "whole-group-retention-retry", "single-case-retention-retry"),
+}
+
+
 def observed_case(selector):
     return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or carrying_case(selector) or
-            selector in RIDGE_FOCUS_COUPLED or
+            selector in MIXED_SCENARIO_CONTROLS or selector in RIDGE_FOCUS_COUPLED or
+            (selector.startswith("NORTH_REPORT.") and selector.removeprefix("NORTH_REPORT.") in NORTH_REPORT_CASES) or selector in SIGHT_ROSTER_DIRECT or
             selector in BRIDGE_NAVIGATION or
             selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or selector in REACH_COUPLED or
             selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
@@ -561,6 +597,35 @@ def observed_case(selector):
 def verify_observations(selector, observations, result):
     if carrying_case(selector):
         return verify_carrying(selector, observations, result)
+    if selector in SIGHT_ROSTER_DIRECT:
+        probe_observations(observations, selector)
+        require(result.get("CaseId") == selector and result.get("Passed") is True and
+                result.get("Complete") is False and result.get("Reason") == "no-gameplay-boundary" and
+                all(type(result.get(key)) is int and result[key] == 0
+                    for key in ("SpanCount", "LiveTicks", "LiveUs")) and not result.get("Spans"),
+                f"Missing direct assertion result or unexpected live timing for {selector}")
+        return
+    if selector in MIXED_SCENARIO_CONTROLS:
+        return verify_mixed_scenario_controls(selector, observations, result)
+    if selector.startswith("NORTH_REPORT.") and selector.split(".", 1)[1] in NORTH_REPORT_CASES:
+        reason = f"Missing or changed North Report assertion for {selector}"
+        require(result.get("CaseId") == selector and result.get("Passed") is True, reason)
+        if selector == NORTH_REPORT_ORDERS:
+            facts, = probe_observations(observations, selector, "north-orders")
+            verify_probe_facts(facts, selector, StartTick=nonnegative_int, EndTick=positive_int,
+                               Before=positive_int, After=nonnegative_int, SameWeapons=True)
+            require(facts["EndTick"] - facts["StartTick"] == 1, reason)
+            if result.get("Complete"):
+                spans = result.get("Spans", ())
+                require(len(spans) == 1 and spans[0]["Name"] == "north-orders" and
+                        spans[0]["LiveTicks"] == result["LiveTicks"] == 1 and
+                        spans[0]["AcceptedOrders"] == result["AcceptedOrders"] == 5 and
+                        spans[0]["RejectedOrders"] == result["RejectedOrders"] == 1, reason)
+        else:
+            probe_observations(observations, selector)
+            require(result.get("Complete") is False and result.get("LiveTicks") == 0 and
+                    result.get("SpanCount") == 0, reason)
+        return
     if selector in RIDGE_FOCUS_COUPLED:
         return verify_ridge_focus_coupled(selector, observations, result)
     if selector in DRILL_CASES:
@@ -2551,6 +2616,154 @@ def verify_due_or_order_outcome(selector, observations, result):
     return {"observations": len(observations)}
 
 
+LEGAL_EXPLORE = "LEGAL_EXPLORE"
+LEGAL_EXPLORE_OWNER = "DuelChecks.LegalExploration"
+LEGAL_EXPLORE_GROUPS = (
+    ("OpeningSearch", (109, 113, 127), False, {"Gather", "Reserve"}),
+    ("BridgeSearch", (73, 83, 89, 97), True, {"Stance", "Breach"}),
+    ("FerrySearch", (101, 103, 107), False, {"Shelter", "Evacuate"}),
+)
+LEGAL_EXPLORE_FERRY = "FerrySearch/visible-authorized-live-ramp"
+LEGAL_EXPLORE_SELECTED = "selected-opening-reissue-and-script"
+LEGAL_EXPLORE_CHILDREN = (
+    LEGAL_EXPLORE_FERRY, LEGAL_EXPLORE_SELECTED,
+    *(f"{group}/{seed}" for group, seeds, _, _ in LEGAL_EXPLORE_GROUPS for seed in seeds),
+    "ReductionControls",
+)
+
+
+def verify_legal_explore(observations):
+    reason = "Changed Legal Explore world or controls"
+    probe_observations(observations, LEGAL_EXPLORE, *LEGAL_EXPLORE_CHILDREN)
+    rows = dict(observations)
+    openings = []
+    for group, seeds, staged, operations in LEGAL_EXPLORE_GROUPS:
+        branches = [rows[f"{group}/{seed}"] for seed in seeds]
+        for seed, branch in zip(seeds, branches, strict=True):
+            verify_probe_facts(branch, LEGAL_EXPLORE, Seed=seed, Staged=staged, Survey=positive_int,
+                               Opening=drill_fingerprint, Archive=drill_fingerprint, Final=drill_fingerprint,
+                               InputCount=positive_int,
+                               StartTick=nonnegative_int, EndTick=positive_int, Actions=list, Observed=dict)
+            actions = branch["Actions"]
+            require(all(type(action) is str for action in actions)
+                    and len(set(actions)) == len(actions)
+                    and {*operations, "Pause", "Step"} == set(actions)
+                    and len(actions) <= branch["InputCount"] <= 32
+                    and 0 < branch["EndTick"] - branch["StartTick"] <= 180, reason)
+            observed = branch["Observed"]
+            if group == "OpeningSearch":
+                verify_probe_facts(observed, LEGAL_EXPLORE, Ordered=positive_int, Restored=positive_int)
+                require(observed["Ordered"] < 50 and observed["Ordered"] == observed["Restored"], reason)
+            elif group == "BridgeSearch":
+                verify_probe_facts(observed, LEGAL_EXPLORE, Seen=True, OwnBridgeOpen=False, RivalBridgeOpen=True)
+            else:
+                verify_probe_facts(observed, LEGAL_EXPLORE, PrivateCrew=True, Evacuated=1,
+                                   Cargo=positive_int, RetainedCargo=positive_int)
+                require(observed["Cargo"] == observed["RetainedCargo"] == rows[LEGAL_EXPLORE_FERRY]["Cargo"], reason)
+        starts = {(r["Opening"], r["Survey"], r["StartTick"]) for r in branches}
+        require(len(starts) == 1, reason)
+        openings.append(next(iter(starts)))
+    require(len({stamp for stamp, _, _ in openings}) == 3, reason)
+
+    ferry = rows[LEGAL_EXPLORE_FERRY]
+    opening, survey, start = openings[-1]
+    verify_probe_facts(ferry, LEGAL_EXPLORE, Opening=opening, Survey=survey, StartTick=start, Staged=False,
+                       Archive=drill_fingerprint, EndTick=positive_int, Worker=nonnegative_int,
+                       VisibleWorker=nonnegative_int, VisiblePassengers=0, WorkerDisclosed=False,
+                       Evacuated=1, Cargo=positive_int, ReturnedCargo=positive_int)
+    require(ferry["EndTick"] > start and ferry["Worker"] == ferry["VisibleWorker"]
+            and ferry["Cargo"] == ferry["ReturnedCargo"], reason)
+
+    selected = rows[LEGAL_EXPLORE_SELECTED]
+    picked = max((rows[f"OpeningSearch/{seed}"] for seed in LEGAL_EXPLORE_GROUPS[0][1]),
+                 key=lambda row: row["InputCount"])
+    verify_probe_facts(selected, LEGAL_EXPLORE, Seed=picked["Seed"], Source=picked["Archive"],
+                       InputCount=picked["InputCount"], DroppedPauseRefused=True, Original=picked["Final"],
+                       Reissued=drill_fingerprint, Scripted=drill_fingerprint, ScriptInputs=picked["InputCount"])
+    require(selected["Original"] == selected["Reissued"] == selected["Scripted"], reason)
+
+    reduced = rows["ReductionControls"]
+    verify_probe_facts(reduced, LEGAL_EXPLORE, Source=picked["Archive"], Branches=3, Groups=2,
+                       OriginalCommands=2, ReducedCommands=1, ReducedAction="Rally",
+                       ReducedArchive=drill_fingerprint, NeighborArchive=drill_fingerprint, Refusals=5,
+                       ColdTick=positive_int, WarmTick=positive_int, ColdApplied=1, WarmApplied=1,
+                       WrongSurveyRefused=True)
+    require(reduced["ColdTick"] == reduced["WarmTick"]
+            and len({reduced["Source"], reduced["ReducedArchive"], reduced["NeighborArchive"]}) == 3, reason)
+
+
+def verify_mixed_engine_controls(provider, owners, observations):
+    owner, names = MIXED_ENGINE_CONTROLS[provider]
+    reason = f"Missing or changed coupled service assertions for {provider}"
+    require(tuple(owners) == (owner,), reason)
+    rows = probe_observations(observations, provider, *names)
+    positive, nonnegative = positive_int, nonnegative_int
+    if provider == "ACTOR_COLUMNS":
+        packet, origin, dirty, bound, pose, packed = rows
+        verify_probe_facts(packet, provider, Owner=positive, Observer=0, Full=positive, ObserverLoad=1)
+        require(packet["Owner"] == packet["Full"], reason)
+        verify_probe_facts(origin, provider, ForeignHandle=False, ColdRestore=True, Rows=positive)
+        for row, is_bound in ((dirty, False), (bound, True)):
+            verify_probe_facts(row, provider, Bound=is_bound, Live=0)
+        for row, is_bound in ((pose, False), (packed, True)):
+            verify_probe_facts(row, provider, Bound=is_bound, Live=0, Actors=positive)
+        require(pose["Actors"] == packed["Actors"], reason)
+    elif provider == "CANDIDATE_KERNEL":
+        comparison, release = rows
+        verify_probe_facts(comparison, provider, StartTick=nonnegative, SerialTick=positive,
+                           HostTick=positive, PackedTick=positive, SeatCount=4, CombatWords=positive,
+                           SightWords=positive, Failed=False, Live=0)
+        require(comparison["StartTick"] + 2 ==
+                comparison["SerialTick"] == comparison["HostTick"] == comparison["PackedTick"], reason)
+        verify_probe_facts(release, provider, Live=0, HostBurst=0)
+    elif provider == "HOST_CADENCE":
+        cadence, *pressure = rows
+        verify_probe_facts(cadence, provider, Aligned=12, Staggered=12, AlignedPeak=2,
+                           StaggeredPeak=1, Notices=2, FinalDeferred=False)
+        for index, (row, duration) in enumerate(zip(pressure, (1, 14, 12, 10, 16, 12), strict=True)):
+            verify_probe_facts(row, provider, StartTick=nonnegative, EndTick=positive, ReferenceTick=positive,
+                               Reports=positive, Seats=1 if index == 4 else 2,
+                               PeakStride=1 if index == 0 else 4, RecoveryPolls=positive, SameReplay=True)
+            polls = duration + 20
+            full = row["Seats"] * polls
+            require(row["EndTick"] == row["ReferenceTick"] == row["StartTick"] + polls and
+                    (row["Reports"] == full and row["RecoveryPolls"] <= 6 if index == 0 else
+                     row["Reports"] < full and row["RecoveryPolls"] <= 13), reason)
+    else:
+        reuse, transfer, retained = rows
+        verify_probe_facts(reuse, provider, Physical=positive, Visible=positive, Audiences=9, Quiet=True)
+        verify_probe_facts(transfer, provider, Before=3, After=5, PreviousSighting=positive,
+                           CurrentSighting=positive, NewPrivate=True, OldPrivate=False)
+        require(transfer["PreviousSighting"] != transfer["CurrentSighting"], reason)
+        verify_probe_facts(retained, provider, OldHeading=0, CurrentHeading=1, Immutable=True, Retained=True)
+
+
+def verify_mixed_scenario_controls(selector, observations, result):
+    reason = f"Missing or changed coupled scenario assertions for {selector}"
+    require(result.get("CaseId") == selector and result.get("Passed") is True, reason)
+    names = MIXED_SCENARIO_CONTROLS[selector]
+    rows = probe_observations(observations, selector, *names)
+    if selector.endswith(".DivergenceChecks"):
+        command, replay = rows
+        verify_probe_facts(command, selector, Tick=5, Phase="Command", Applied=1, Inputs=1, Related=True)
+        verify_probe_facts(replay, selector, Tick=7, Phase="Travel", Applied=2, Inputs=2, ReducedRelated=0, SameField=True)
+    elif selector.endswith(".RosterChecks"):
+        orders, restore = rows
+        verify_probe_facts(orders, selector, Rows=positive_int, Commands=positive_int, Logged=positive_int,
+                           OracleRows=positive_int, OracleIndexed=0)
+        verify_probe_facts(restore, selector, Source=positive_int, Branch=positive_int, FreshIndexed=0)
+        require(orders["Rows"] == orders["OracleRows"] == restore["Source"] == restore["Branch"] + 1 and
+                orders["Commands"] == orders["Logged"] and orders["Commands"] < orders["Rows"], reason)
+    else:
+        admission, prerequisites, group, case = rows
+        verify_probe_facts(admission, selector, SnapshotEvery=positive_int, FingerprintEvery=positive_int,
+                           Attached=True, Managed=False, Host=True)
+        verify_probe_facts(prerequisites, selector, Cases=["AssemblyBay", "StudyQuote"], Remaining=0)
+        verify_probe_facts(group, selector, Suite="RULE_SITING", Histories=3, OriginalsIntact=True, Outputs=1)
+        verify_probe_facts(case, selector, Family="ServiceFieldAction", Histories=1, OriginalsIntact=True)
+    return {"children": list(names)}
+
+
 def verify_direct_outcomes(provider, owners, observations):
     """A returned suite certifies exactly the delegate(s) which ran."""
     reason = f"Missing or substituted direct verdict for {provider}"
@@ -2566,9 +2779,31 @@ def verify_direct_outcomes(provider, owners, observations):
     elif provider == WATCH_PRESSURE:
         require(tuple(owners) == (WATCH_PRESSURE_OWNER,), reason)
         verify_watch_pressure(provider, outcomes)
+    elif provider == LEGAL_EXPLORE:
+        require(tuple(owners) == (LEGAL_EXPLORE_OWNER,), reason)
+        verify_legal_explore(outcomes)
     elif provider == ARCHIVE_ASYNC:
         require(tuple(owners) == (ARCHIVE_ASYNC_OWNER,), reason)
         verify_archive_async(provider, outcomes)
+    elif provider in MIXED_ENGINE_CONTROLS:
+        verify_mixed_engine_controls(provider, owners, outcomes)
+    elif provider in MIXED_PUBLICATIONS:
+        actual_owner, names = MIXED_PUBLICATIONS[provider]
+        require(tuple(owners) == (actual_owner,), reason)
+        first, second = probe_observations(outcomes, provider, *names)
+        if provider == "AUDIENCE_HANDOFFS":
+            verify_probe_facts(first, provider, Seat=0, OwnerAccepted=True, ForeignSeatAccepted=False,
+                               FullAccepted=False, Published=True)
+            verify_probe_facts(second, provider, OldTick=0, CurrentTick=0, RestoredTick=0,
+                               GrantBefore=True, GrantAfter=False, DraftDisplayed=False, DraftQueued=False,
+                               StaleQueued=False, RestoredQueued=False, StrippedQueued=False)
+        else:
+            verify_probe_facts(first, provider, Audiences=9, Full=True, PrivateOpening=True)
+            verify_probe_facts(second, provider, HeldSeat=3, CurrentSeat=5, HeldTick=positive_int,
+                               CurrentTick=positive_int, HeldSighting=positive_int, CurrentSighting=positive_int,
+                               HeldPacket=True, HeldOwnerPacket=True, CurrentPrivate=True, FormerPrivate=False)
+            require(second["HeldTick"] == second["CurrentTick"] and
+                    second["HeldSighting"] != second["CurrentSighting"], reason)
     elif provider == "SITING_HOST":
         verify_observations(RIDGE_NETWORK, outcomes, None)
     elif provider == "SAVE_HOST":

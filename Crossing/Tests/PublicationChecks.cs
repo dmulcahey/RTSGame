@@ -222,8 +222,11 @@ namespace Crossing
 
             var opening=Compare("opening");
             CheckDepositPublication(game,opening,packets);
-            Require(opening.Skip(1).All(v=>v.Units.All(c=>c.Seat==v.Seat)),
-                "Predeployment proposal leaked through a shared sight grant");
+            bool privateOpening=opening.Skip(1).All(v=>v.Units.All(c=>c.Seat==v.Seat));
+            Require(privateOpening,"Predeployment proposal leaked through a shared sight grant");
+            Scenario.ObserveDirectOutcome("PUBLICATION","private-opening-and-parallel-readers",
+                new { Audiences=opening.Length, Full=opening[0].IsAllSeatsObserver,
+                    PrivateOpening=privateOpening });
             CommitRoster(game);
             const int oldOwner=3,newOwner=5;
             int id=game.StageObservedTransfer(oldOwner);
@@ -268,6 +271,13 @@ namespace Crossing
                 oldOwnerPacket.SequenceEqual(packets.Read(held[oldOwner+1])),
                 "Ownership, sighting or retention crossed the cut");
             Require(workers!=0 || Environment.ProcessorCount==1,"Parallel control never left writer");
+            Scenario.ObserveDirectOutcome("PUBLICATION","failed-reader-retry-and-held-transfer",
+                new { HeldSeat=oldRow.Seat, CurrentSeat=changed.Seat, HeldTick=reader.Tick, CurrentTick=next[1].Tick,
+                    HeldSighting=oldRow.Sighting, CurrentSighting=changed.Sighting,
+                    HeldPacket=before.SequenceEqual(packets.Read(reader)),
+                    HeldOwnerPacket=oldOwnerPacket.SequenceEqual(packets.Read(held[oldOwner+1])),
+                    CurrentPrivate=next[newOwner+1].ReportedContact(id)!.Crew.Lineage==id,
+                    FormerPrivate=next[oldOwner+1].ReportedContact(id)?.HasOwnerFacts==true });
             Console.WriteLine($"PASS {count} viewers, {workers} off-thread projections, serial, direct, withheld, persistent and fatal faults, single retry, transfer and held packets");
         }
 

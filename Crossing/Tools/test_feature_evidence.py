@@ -713,6 +713,65 @@ class RidgeFocusEvidence(unittest.TestCase):
             evidence.verify_observations(selector, [first, second], dict(result, CaseId="RIDGE_MANAGED.DuelChecks.TrainingChecks"))
 
 
+class LegalExploreEvidence(unittest.TestCase):
+    def test_exact_coupled_witnesses_reject_omissions_and_substitution(self):
+        from copy import deepcopy
+
+        owner = ("DuelChecks.LegalExploration",)
+        provider = "LEGAL_EXPLORE"
+
+        def digest(value):
+            return f"{value:064X}"
+
+        def branches(group, seeds, world, starting, staged, actions, outcome):
+            return [(f"{group}/{seed}", dict(
+                Seed=seed, Opening=digest(world), Survey=world, Archive=digest(seed), Final=digest(seed + 1000),
+                StartTick=starting, EndTick=starting+3, InputCount=5,
+                Staged=staged, Actions=[*actions, "Pause", "Step"], Observed=dict(outcome))) for seed in seeds]
+
+        ferry = ("FerrySearch/visible-authorized-live-ramp", dict(
+            Opening=digest(3), Survey=3, Archive=digest(4), StartTick=1000, EndTick=1040, Staged=False,
+            Worker=7, VisibleWorker=7, VisiblePassengers=0, WorkerDisclosed=False, Evacuated=1, Cargo=16,
+            ReturnedCargo=16))
+        selected = ("selected-opening-reissue-and-script", dict(
+            Seed=109, Source=digest(109), InputCount=5, DroppedPauseRefused=True,
+            Original=digest(1109), Reissued=digest(1109), Scripted=digest(1109), ScriptInputs=5))
+        reduction = ("ReductionControls", dict(
+            Source=digest(109), Branches=3, Groups=2, OriginalCommands=2, ReducedCommands=1,
+            ReducedAction="Rally", ReducedArchive=digest(5), NeighborArchive=digest(6),
+            Refusals=5, ColdTick=36, WarmTick=36, ColdApplied=1, WarmApplied=1, WrongSurveyRefused=True))
+        observations = [
+            ferry, selected,
+            *branches("OpeningSearch", (109, 113, 127), 1, 30, False, ("Gather", "Reserve"),
+                      dict(Ordered=42, Restored=42)),
+            *branches("BridgeSearch", (73, 83, 89, 97), 2, 2, True, ("Stance", "Breach"),
+                      dict(Seen=True, OwnBridgeOpen=False, RivalBridgeOpen=True)),
+            *branches("FerrySearch", (101, 103, 107), 3, 1000, False, ("Shelter", "Evacuate"),
+                      dict(PrivateCrew=True, Evacuated=1, Cargo=16, RetainedCargo=16)),
+            reduction, ("case-complete", dict(Owner=owner[0], Passed=True)),
+        ]
+
+        def verify(rows):
+            return evidence.verify_direct_outcomes(provider, owner, rows)
+
+        self.assertEqual(verify(observations), owner)
+        for changed in (observations[1:], [observations[0], *observations], observations[:-1]):
+            with self.assertRaises(ValueError):
+                verify(changed)
+        for name, field, value in (
+                ("OpeningSearch/109", "Actions", ["Gather", "Reserve", "Pause"]),
+                ("OpeningSearch/113", "Opening", digest(5)),
+                ("BridgeSearch/73", "Staged", False),
+                ("BridgeSearch/83", "Observed", dict(Seen=True, OwnBridgeOpen=False, RivalBridgeOpen=False)),
+                (ferry[0], "ReturnedCargo", 0), (ferry[0], "VisiblePassengers", 1),
+                (selected[0], "Source", digest(113)), (selected[0], "Scripted", digest(4)),
+                (reduction[0], "WrongSurveyRefused", False), (reduction[0], "Refusals", 4)):
+            changed = deepcopy(observations)
+            dict(changed)[name][field] = value
+            with self.assertRaises(ValueError):
+                verify(changed)
+
+
 class WatchPressureEvidence(unittest.TestCase):
     def direct(self, rows, owners=WATCH_OWNERS, end=WATCH_END):
         return evidence.verify_direct_outcomes(evidence.WATCH_PRESSURE, owners, rows + [end])

@@ -398,7 +398,7 @@ namespace Crossing
             Console.WriteLine("PASS case-owned 17 and 1001 required controls, ordinary rotation and missing acknowledged native evidence");
         }
 
-        private static void Regress(string root)
+        private static void Regress(string root,Action<string,object> observe)
         {
             // Block only successful retention, leaving failure evidence writable.
             // Use an actual unsplit suite to verify a multi-history retry.
@@ -484,11 +484,14 @@ namespace Crossing
                 }
             }
             finally { Console.SetError(stderr); }
+            observe("whole-group-retention-retry",
+                new { Suite=suite, Histories=Directory.GetFiles(Path.Combine(result,"simulator","completed")).Length,
+                    OriginalsIntact=Hash(Read(original))==hash, Outputs=Directory.GetDirectories(results).Length });
         }
 
         // Retention failure after the assertions must rerun this one real
         // action (including its recording), without restarting its siblings.
-        private static void RegressOneCase(string root)
+        private static void RegressOneCase(string root,Action<string,object> observe)
         {
             const string key = "ACTION_QUERY", id = "ServiceFieldAction";
             string blocked = DirectoryFor(Path.Combine(root, "blocked"));
@@ -526,6 +529,10 @@ namespace Crossing
                 result.RootElement.GetProperty("assertions").GetString() == "passed" &&
                 Directory.GetFiles(Path.Combine(folderName, "simulator", "completed")).Length == 1 &&
                 Read(original).SequenceEqual(source) && Home == blocked, "Reran siblings or changed the original case.");
+            observe("single-case-retention-retry",
+                new { Family=result.RootElement.GetProperty("family").GetString(),
+                    Histories=Directory.GetFiles(Path.Combine(folderName,"simulator","completed")).Length,
+                    OriginalsIntact=Read(original).SequenceEqual(source) });
         }
 
         internal static void Run()
@@ -539,6 +546,10 @@ namespace Crossing
             Require(source.OnClose != null && !ScenarioCommand.Native("SCENARIOS") &&
                 !ScenarioCommand.Native("SCENARIO_LIMITS") && ScenarioCommand.Native("RECORDED_PAIR") &&
                 ScenarioCommand.Native("SAVE_HOST") && ScenarioCommand.Native("CHAIN_HOST"), "Focused recording or native gate bypassed.");
+            Scenario.ObserveOutcome("harness-admission",
+                new { SnapshotEvery=cadence.SnapshotEvery, FingerprintEvery=cadence.FingerprintEvery,
+                    Attached=source.OnClose!=null, Managed=ScenarioCommand.Native("SCENARIOS"),
+                    Host=ScenarioCommand.Native("RECORDED_PAIR") }, "SCENARIOS.ScenarioHarnessChecks.Run");
             Scenario.Isolated(Exercise);
         }
 
@@ -692,13 +703,14 @@ namespace Crossing
 
         // Running a split suite directly still reports both failures. Each
         // retry must replay just its own history and original assertions.
-        private static void RegressPrerequisites(string root)
+        private static void RegressPrerequisites(string root,Action<string,object> observe)
         {
             const string suite = "RULE_PREREQUISITES";
             string blocked = DirectoryFor(Path.Combine(root, "blocked"));
             Save(Path.Combine(blocked, "simulator"), Array.Empty<byte>());
             Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", blocked);
             var expected = new HashSet<string>(StringComparer.Ordinal) { "StudyQuote", "AssemblyBay" };
+            var recovered=new List<string>();
             try { Checks.Suite(suite); throw new Exception("Expected both retentions to fail."); }
             catch (AggregateException group)
             {
@@ -722,9 +734,12 @@ namespace Crossing
                         result.RootElement.GetProperty("assertions").GetString() == "passed" &&
                         Directory.GetFiles(Path.Combine(rerun, "simulator", "completed")).Length == 1 &&
                         Read(input).AsSpan().SequenceEqual(before), "A sibling ran or the original prerequisite changed.");
+                    recovered.Add(name);
                 }
             }
             Require(expected.Count == 0, "Incomplete prerequisite retries.");
+            observe("prerequisite-retention-retries",
+                new { Cases=recovered.OrderBy(name=>name,StringComparer.Ordinal).ToArray(), Remaining=expected.Count });
         }
 
         // Real recordings, in different orders and beside an unrelated sibling
@@ -1082,13 +1097,15 @@ namespace Crossing
             var stdout = Console.Out;
             var stderr = Console.Error;
             using var output = new StringWriter();
+            var observed=new List<(string Name,object Facts)>();
+            void Observe(string name,object facts) => observed.Add((name,facts));
             try
             {
                 Console.SetOut(output);
                 Console.SetError(output);
-                ExerciseEnvironment(RegressPrerequisites);
-                ExerciseEnvironment(Regress);
-                ExerciseEnvironment(RegressOneCase);
+                ExerciseEnvironment(path=>RegressPrerequisites(path,Observe));
+                ExerciseEnvironment(path=>Regress(path,Observe));
+                ExerciseEnvironment(path=>RegressOneCase(path,Observe));
             }
             catch
             {
@@ -1097,6 +1114,8 @@ namespace Crossing
                 throw;
             }
             finally { Console.SetOut(stdout); Console.SetError(stderr); }
+            foreach(var row in observed)
+                Scenario.ObserveOutcome(row.Name,row.Facts,"SCENARIOS.ScenarioHarnessChecks.Run");
             Console.WriteLine("PASS grouped and independently scoped suite reruns");
         }
 

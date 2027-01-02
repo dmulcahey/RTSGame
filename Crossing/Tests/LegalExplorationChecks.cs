@@ -24,10 +24,11 @@ namespace Crossing
                 t.Match.Input(0).Order.Action == Maneuver.Gather && t.Match.Input(1).Order.Action == Maneuver.Reserve)
                 .MaxBy(t => t.Match.InputCount) ?? throw new InvalidOperationException("Missing recorded gather and reserve opening");
             var paused = opening.Match;
-            Require(Reissue(paused, paused.Inputs.Where(i => i.Order.Action != Maneuver.Pause), opening.Terrain) == null,
-                "Dropped the pause that authorizes a step");
-            var repeated = Reissue(paused, paused.Inputs, opening.Terrain);
-            Require(repeated?.FinalFingerprint == paused.FinalFingerprint, "Reissue changed a legal command sequence");
+            var withoutPause = Reissue(paused, paused.Inputs.Where(i => i.Order.Action != Maneuver.Pause), opening.Terrain);
+            Require(withoutPause == null, "Dropped the pause that authorizes a step");
+            var repeated = Reissue(paused, paused.Inputs, opening.Terrain) ??
+                throw new InvalidOperationException("Legal command sequence was refused");
+            Require(repeated.FinalFingerprint == paused.FinalFingerprint, "Reissue changed a legal command sequence");
             var script = ScriptFor(paused,
                 new { worker = new { id = paused.Input(0).Order.Unit, seat = 0 } },
                 new Dictionary<string, object> { ["worker.visible"] = true, ["view.Tick"] = paused.EndTick,
@@ -35,6 +36,13 @@ namespace Crossing
             var scripted = ScenarioScript.Run(ScenarioFiles.Json(script), paused);
             Require(scripted.Inputs.SequenceEqual(paused.Inputs) && scripted.FinalFingerprint == paused.FinalFingerprint,
                 "Scenario conversion changed paused or same-tick commands");
+            Scenario.ObserveDirectOutcome("LEGAL_EXPLORE", "selected-opening-reissue-and-script", new
+            {
+                opening.Seed, Source = ScenarioFiles.Hash(paused.Encode()), paused.InputCount,
+                DroppedPauseRefused = withoutPause == null, Original = paused.FinalFingerprint,
+                Reissued = repeated.FinalFingerprint, Scripted = scripted.FinalFingerprint,
+                ScriptInputs = scripted.InputCount
+            });
             var issues = Investigate(trials);
             Require(issues.Length == 0, $"Legal exploration found {issues.Length} groups: " +
                 string.Join(", ", issues.Select(c => c.Folder)));
@@ -46,8 +54,8 @@ namespace Crossing
 
         // Verify the shared opening once. Only the bounded player alternatives
         // after that checkpoint are eligible for reduction.
-        private static void Search(List<Trial> trials, RecordedMatch opening, RidgeMap terrain, int seed,
-            Action<Duel, Random> play, Func<RecordedMatch, Finding?> check)
+        private static void Search(List<Trial> trials, RecordedMatch opening, RidgeMap terrain, string group, int seed,
+            Action<Duel, Random> play, Func<RecordedMatch, (Finding? Failure, object? Observed)> check)
         {
             var game = OpenLegal(opening, terrain, opening.EndTick).VerifiedGame;
             using var capture = Scenario.Record(game, 32, 8, openingTerrain: terrain);
@@ -61,7 +69,20 @@ namespace Crossing
             var match = RecordedMatch.Read(capture.Capture().Encode(), game.Scale, out _, openingTerrain: terrain);
             Require(match.Staged == opening.Staged && Eligible(match),
                 $"Exploration budget or provenance, seed {seed}");
-            trials.Add(new Trial(seed, match, terrain, check));
+            trials.Add(new Trial(seed, match, terrain, history =>
+            {
+                var (failure, observed) = check(history);
+                if (ReferenceEquals(history, match))
+                    Scenario.ObserveDirectOutcome("LEGAL_EXPLORE", $"{group}/{seed}", new
+                    {
+                        Seed = seed, Opening = opening.FinalFingerprint, Survey = terrain.SurveyStamp,
+                        Archive = ScenarioFiles.Hash(match.Encode()), Final = match.FinalFingerprint,
+                        match.StartTick, match.EndTick, match.InputCount, match.Staged,
+                        Actions = match.Inputs.Select(input => input.Order.Action.ToString()).Distinct().ToArray(),
+                        Observed = observed
+                    });
+                return failure;
+            }));
         }
 
         private static MatchCursor OpenLegal(RecordedMatch match, RidgeMap terrain, int tick, int applied = -1) =>
@@ -107,7 +128,7 @@ namespace Crossing
             Require(!position.Staged && position.Seed==ScenarioRules.DefaultSeed && position.Inputs.Any(i => i.Origin == InputOrigin.Decision) &&
                 !Eligible(position), "Missing AI checkpoint or admitted controller edits");
             foreach (int seed in new[] { 109, 113, 127 })
-                Search(trials, position, terrain, seed, (d, rng) =>
+                Search(trials, position, terrain, nameof(OpeningSearch), seed, (d, rng) =>
                 {
                     var view = d.View(0);
                     var workers = view.Units.Where(u => u.Seat == 0 && u.Kind == Hull.Worker).ToArray();
@@ -118,9 +139,11 @@ namespace Crossing
                 }, history =>
                 {
                     int at = history.Inputs.FindIndex(i => i.Order.Action == Maneuver.Reserve);
-                    return at < 0 ? null : CheckOrder(history, Maneuver.Reserve, "reserve across load", history.EndTick,
-                        null, "KeepAlloy", history.Input(at).Order.X,
-                        OpenLegal(history, terrain, history.EndTick).VerifiedGame.View(0).KeepAlloy);
+                    if (at < 0) return (null, null);
+                    int ordered = history.Input(at).Order.X;
+                    int restored = OpenLegal(history, terrain, history.EndTick).VerifiedGame.View(0).KeepAlloy;
+                    return (CheckOrder(history, Maneuver.Reserve, "reserve across load", history.EndTick,
+                        null, "KeepAlloy", ordered, restored), new { Ordered = ordered, Restored = restored });
                 });
         }
 
@@ -171,7 +194,7 @@ namespace Crossing
             var terrain = fixture.CheckpointTerrain.DepositGround();
             Scenario.VerifyHistory(position, null, terrain);
             foreach (int seed in new[] { 73, 83, 89, 97 })
-                Search(trials, position, terrain, seed, (d, rng) =>
+                Search(trials, position, terrain, nameof(BridgeSearch), seed, (d, rng) =>
                 {
                     void Fire() => Order(d, 0, Maneuver.Stance, shooter, (int)FirePolicy.Free);
                     bool first = rng.Next(2) == 0;
@@ -204,11 +227,11 @@ namespace Crossing
                             if (seen) break;
                         }
                     var last = OpenLegal(history, terrain, history.EndTick).VerifiedGame;
-                    return CheckOrder(history, Maneuver.Stance, "combat sight", volley.Tick, shooter, "visible shot", true, seen)
-                        ?? CheckOrder(history, Maneuver.Breach, "bridge collapse", last.Tick, gun, "open", false,
-                            last.View(0).Layout.Open(deck))
-                        ?? CheckOrder(history, Maneuver.Breach, "unseen bridge", last.Tick, gun, "rival open", true,
-                            last.View(1).Layout.Open(deck));
+                    bool ownBridgeOpen = last.View(0).Layout.Open(deck), rivalBridgeOpen = last.View(1).Layout.Open(deck);
+                    return (CheckOrder(history, Maneuver.Stance, "combat sight", volley.Tick, shooter, "visible shot", true, seen)
+                        ?? CheckOrder(history, Maneuver.Breach, "bridge collapse", last.Tick, gun, "open", false, ownBridgeOpen)
+                        ?? CheckOrder(history, Maneuver.Breach, "unseen bridge", last.Tick, gun, "rival open", true, rivalBridgeOpen),
+                        new { Seen = seen, OwnBridgeOpen = ownBridgeOpen, RivalBridgeOpen = rivalBridgeOpen });
                 });
         }
 
@@ -274,7 +297,8 @@ namespace Crossing
             // reversal window only once a passenger can actually step aboard.
             Advance(fixture, RidgeGangway.OpenTicks);
             Until(fixture, road, () => At(Actor(fixture, 0, worker), p.Landing), "loaded worker at beach");
-            Require(Actor(fixture, 1, worker).Id == worker && Actor(fixture, 0, worker).Cargo == cargo,
+            int visibleWorker = Actor(fixture, 1, worker).Id;
+            Require(visibleWorker == worker && Actor(fixture, 0, worker).Cargo == cargo,
                 "Rival must see the worker before boarding and the load must reach shore");
             Console.WriteLine($"Legal exploration: verifying the ferry opening through tick {fixture.Tick}");
             var (position, end) = Scenario.ReplayExport(fixture, fixture.Recording!, openingTerrain);
@@ -291,15 +315,27 @@ namespace Crossing
             int ramp = RidgeGangway.Length(view.Own, 0, map.Scale) * Duel.Rate / Actor(fixture, 0, worker).Speed + Duel.Rate;
             Until(crossing, ramp, () => crossing.View(0).Residents.Any(r => r.Id == worker && r.Host == ferry && r.Ramp == 0),
                 "Worker never reached the ferry deck");
-            Require(crossing.View(1).Residents.Length == 0 && crossing.View(1).Units.All(u => u.Id != worker),
-                "Deck passenger leaked to rival");
+            var opponent = crossing.View(1);
+            int visiblePassengers = opponent.Residents.Length;
+            bool workerDisclosed = opponent.Units.Any(unit => unit.Id == worker);
+            Require(visiblePassengers == 0 && !workerDisclosed, "Deck passenger leaked to rival");
             Order(crossing, 0, Maneuver.Evacuate, ferry);
             Until(crossing, ramp, () => crossing.View(0).Evacuated == 1, "Worker never returned from deck");
-            Require(Actor(crossing, 0, worker).Cargo == cargo, "Deck crossing lost cargo");
-            Scenario.VerifyHistory(crossing.Recording!.Capture(), null, terrain);
+            int returnedCargo = Actor(crossing, 0, worker).Cargo;
+            Require(returnedCargo == cargo, "Deck crossing lost cargo");
+            var crossingHistory = crossing.Recording!.Capture();
+            var crossingEnd = Scenario.VerifyHistory(crossingHistory, null, terrain);
+            Scenario.ObserveDirectOutcome("LEGAL_EXPLORE", "FerrySearch/visible-authorized-live-ramp", new
+            {
+                Opening = position.FinalFingerprint, Survey = terrain.SurveyStamp,
+                Archive = ScenarioFiles.Hash(crossingHistory.Encode()), crossingHistory.StartTick, EndTick = crossingEnd.Tick,
+                crossingHistory.Staged, Worker = worker, VisibleWorker = visibleWorker,
+                VisiblePassengers = visiblePassengers, WorkerDisclosed = workerDisclosed,
+                Evacuated = crossing.View(0).Evacuated, Cargo = cargo, ReturnedCargo = returnedCargo
+            });
             Console.WriteLine("Legal exploration: checking the short ferry reversals");
             foreach (int seed in new[] { 101, 103, 107 })
-                Search(trials, position, terrain, seed, (d, rng) =>
+                Search(trials, position, terrain, nameof(FerrySearch), seed, (d, rng) =>
                 {
                     Console.WriteLine($"Legal exploration: ferry reversal {seed}, tick {d.Tick}");
                     Order(d, 0, Maneuver.Shelter, worker, ferry);
@@ -311,16 +347,17 @@ namespace Crossing
                 }, history =>
                 {
                     var exit = history.Inputs.FindIndex(i => i.Order.Action == Maneuver.Evacuate);
-                    if (exit < 0) return null;
+                    if (exit < 0) return (null, null);
                     int tick = history.Input(exit).Tick;
                     var held = OpenLegal(history, terrain, tick, exit).VerifiedGame;
                     var last = OpenLegal(history, terrain, history.EndTick).VerifiedGame.View(0);
                     bool privateCrew = held.View(0).Residents.Count(r => r.Id == worker && r.Host == ferry) == 1 &&
                         held.View(1).Residents.Length == 0 && held.View(1).Units.All(u => u.Id != worker);
-                    return CheckOrder(history, Maneuver.Shelter, "private passenger", tick, worker, "resident", true, privateCrew)
+                    int retained = last.Units.SingleOrDefault(c => c.Id == worker)?.Cargo ?? -1;
+                    return (CheckOrder(history, Maneuver.Shelter, "private passenger", tick, worker, "resident", true, privateCrew)
                         ?? CheckOrder(history, Maneuver.Evacuate, "release once", last.Tick, ferry, "evacuated", 1, last.Evacuated)
-                        ?? CheckOrder(history, Maneuver.Evacuate, "retained cargo", last.Tick, worker, "cargo", cargo,
-                            last.Units.SingleOrDefault(c => c.Id == worker)?.Cargo ?? -1);
+                        ?? CheckOrder(history, Maneuver.Evacuate, "retained cargo", last.Tick, worker, "cargo", cargo, retained),
+                        new { PrivateCrew = privateCrew, last.Evacuated, Cargo = cargo, RetainedCargo = retained });
                 });
         }
 
@@ -381,11 +418,12 @@ namespace Crossing
                         ["hub.HasRally"] = true, ["hub.RallyX"] = rally.X, ["hub.RallyY"] = rally.Y
                     }, issueAtOpening);
             }
+            int refusals = 0;
             void Reject(Case issue, RecordedMatch other, Func<RecordedMatch, Finding?> probe,
                 Func<RecordedMatch, object>? recipe = null)
             {
                 try { Promote(issue, other, probe, recipe ?? Script); }
-                catch (InvalidDataException) { return; }
+                catch (InvalidDataException) { refusals++; return; }
                 throw new InvalidOperationException("Promoted a changed failure, broken fix or duplicate neighbor");
             }
             Reject(sample with { Failure = groups[1].Failure }, neighbor, Fixed);
@@ -414,6 +452,15 @@ namespace Crossing
             try { ReplayDivergence.First(small, _ => configured = true, wrong); }
             catch (InvalidDataException e) when (e.Message == "Deployment survey changed during replay.") { rejected = true; }
             Require(rejected && !configured, "Divergence analysis accepted a different survey");
+            Scenario.ObserveDirectOutcome("LEGAL_EXPLORE", nameof(ReductionControls), new
+            {
+                Source = ScenarioFiles.Hash(opening.Encode()), Branches = branches.Length, Groups = groups.Length,
+                OriginalCommands = sample.Source.Match.InputCount, ReducedCommands = small.InputCount,
+                ReducedAction = small.Input(0).Order.Action.ToString(),
+                ReducedArchive = ScenarioFiles.Hash(small.Encode()), NeighborArchive = ScenarioFiles.Hash(neighbor.Encode()),
+                Refusals = refusals, ColdTick = cold.Tick, WarmTick = warm.Tick,
+                ColdApplied = cold.Applied, WarmApplied = warm.Applied, WrongSurveyRefused = rejected && !configured
+            });
             Console.WriteLine($"PASS injected fault: three branches, two causes, {sample.Source.Match.InputCount} to " +
                 $"{small.InputCount} orders. Matched failure, fixed replay and neighboring regression in {sample.Folder}");
         }

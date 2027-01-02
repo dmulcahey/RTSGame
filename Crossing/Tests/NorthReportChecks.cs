@@ -83,6 +83,8 @@ namespace Crossing
                     !SameWeapons(original.Units,NorthWeapons(0,null)))
                     throw new InvalidOperationException($"Unrelated weapon reconstruction for {order.Action}");
             }
+            int start=Tick;
+            using var gameplay=Scenario.TimedGameplay(this,"north-orders");
             Unchanged(new Directive(Maneuver.Reserve,0,1));
             Unchanged(new Directive(Maneuver.Stance,baseUnit.Id,(int)FirePolicy.Hold));
             Unchanged(new Directive(Maneuver.Gather,worker.Id,-1),false);
@@ -91,9 +93,12 @@ namespace Crossing
             Unchanged(new Directive(Maneuver.Gather,worker.Id,HomeNode(homePads[0]),flags:OrderFlags.Direct));
             Step();
             var after=NorthReport(worker);
-            if(origins.Matches(this) || original.Units.Equals(after.Units) ||
-                !SameWeapons(after.Units,NorthWeapons(0,null)))
+            bool same=SameWeapons(after.Units,NorthWeapons(0,null));
+            if(origins.Matches(this) || original.Units.Equals(after.Units) || !same)
                 throw new InvalidOperationException("Weapon projection survived the next clock boundary");
+            Scenario.ObserveOutcome("north-orders",new { StartTick=start, EndTick=Tick,
+                Before=original.Units.Length, After=after.Units.Length,
+                SameWeapons=same });
         }
 
         internal void CheckHarvestSurveys()
@@ -288,23 +293,25 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        internal static void NorthReportChecks()
+        internal static void NorthReportChecks() => Checks.RunFamilies("NORTH_REPORT");
+
+        internal static IEnumerable<Checks.Family> NorthReportFamilies()
         {
-            Scenario.Isolated(()=>
+            yield return Checks.Family.Probe(() => Scenario.Isolated(() =>
             {
                 var game=CapacityGame(CapacityRules(("fog",0)),solo:false);
                 CapacityStart(game);
                 game.CheckNorthOrders();
-            });
-            Scenario.Isolated(()=>
+            }),"north-orders");
+            yield return Checks.Family.Probe(() => Scenario.Isolated(() =>
             {
                 const int requests=1000;
                 int count=Math.Min(RidgeCapacity.Mobile,requests/RidgeCapacity.PairedSeats);
                 var game=CapacityGame(CapacityRules(("fog",1),("capacity",count)),solo:false);
                 CapacityStart(game);
                 game.CheckInterleavedTravel();
-            });
-            Scenario.Isolated(()=>
+            }),"interleaved-travel");
+            yield return Checks.Family.Probe(() => Scenario.Isolated(() =>
             {
                 var cutter=RidgeScale.For(Side.FarShore,Hull.Cutter);
                 var scale=RidgeScale.Resolve(new RidgeScaleEdit(cutter.Key,depth:cutter.Depth+2));
@@ -312,15 +319,14 @@ namespace Crossing
                     survey:RidgeMap.Generate(68231).WithScale(scale));
                 CapacityStart(game);
                 game.CheckHarvestSurveys();
-            });
+            }),"harvest-surveys");
             foreach(bool shared in new[]{false,true})
-                Scenario.Isolated(()=>
+                yield return Checks.Family.Probe(() => Scenario.Isolated(() =>
                 {
                     var game=MatchFixtures.Create(4,teamSize:2,sight:shared);
                     CommitRoster(game);
                     game.CheckNorthReport(shared);
-                });
-            Console.WriteLine("PASS 1000 requests per cut, one northern projection, command and scan parity, private sight, transfer and travel");
+                }),shared ? "private-shared-sight" : "private-no-grant");
         }
     }
 }

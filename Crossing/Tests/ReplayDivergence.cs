@@ -227,6 +227,9 @@ namespace Crossing
                 command.Applied == at + 1 && command.RelatedInput == at && command.Window.InputCount == 1 &&
                 command.Field == new ReplayDivergence.Field(actor, "RallyX", x, x + 1),
                 $"Missed the first of two same-tick inputs {command}");
+            Scenario.ObserveOutcome("divergence-command",new { Tick=command!.Tick,
+                Phase=command.Phase.ToString(), Applied=command.Applied-at,
+                Inputs=command.Window.InputCount, Related=command.RelatedInput==at });
             void Fault(Duel d) => d.InjectRallyOffset(actor, 7, RidgePhase.Combat);
             var diff = ReplayDivergence.First(match, Fault);
             Require(diff != null && diff.Tick == 7 && diff.Phase == RidgePhase.Travel &&
@@ -240,6 +243,9 @@ namespace Crossing
                 again.RelatedInput == 0, "Reduced input window lost the fault");
             match.Verify();
             ReplayCauseChecks(match, actor, at);
+            Scenario.ObserveOutcome("divergence-travel-and-reduced-replay",
+                new { diff.Tick, Phase=diff.Phase.ToString(), Applied=diff.Applied-at,
+                    Inputs=reduced.InputCount, ReducedRelated=again!.RelatedInput, SameField=again.Field==diff.Field });
             Console.WriteLine($"PASS identical replay, first command at tick 5 and tick {diff.Tick} {diff.Phase} actor {actor} " +
                 $"RallyX {x}->{x+1} input {at}, {match.InputCount}->{reduced.InputCount} inputs");
         }

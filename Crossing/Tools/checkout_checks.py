@@ -17,18 +17,22 @@ import checks
 from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, observed_target_case,
                               ARCHIVE_ASYNC, ARCHIVE_ASYNC_OWNER,
+                              LEGAL_EXPLORE, LEGAL_EXPLORE_OWNER, LEGAL_EXPLORE_CHILDREN,
                               WATCH_PRESSURE, WATCH_PRESSURE_OWNER, WATCH_PRESSURE_CHILDREN,
                               FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES, TRAIL_GROUPS,
                               SITING_ROOT, SITING_SPANS, SITING_COUPLED, SITING_BANK,
                               TRAIL_PROBE_PREDICATES, TRAIL_PROBE_SPANS, TRAIL_PROBE_DIRECT, TRAIL_PROBE_COUPLED,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
-                              DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES,
+                              DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES, SIGHT_ROSTER_DIRECT,
+                              NORTH_REPORT_OWNER, NORTH_REPORT_CASES, NORTH_REPORT_ORDERS, MIXED_PUBLICATIONS,
+                              MIXED_ENGINE_CONTROLS, MIXED_SCENARIO_CONTROLS,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
                               RIDGE_FOCUS_COUPLED, REACH_COUPLED, CARRYING_ROOT,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
                               WORKS_RECOVERY_SPANS, DOCTRINE, DOCTRINE_SPANS, LIVE_OPENING_CUT_TICK,
-                              LIVE_OPENING_DECISION_TICK, LIVE_OPENING_SPANS, doctrine_spans, observed_span_case)
+                              LIVE_OPENING_DECISION_TICK, LIVE_OPENING_SPANS, doctrine_spans, observed_span_case,
+                              verify_observations)
 import editor_pipeline
 import scenario
 import workspace
@@ -364,16 +368,22 @@ DRILL_MANAGED_ROOT = "case:public/DRILL/Managed"
 WATCH_PRESSURE_ROOT = f"case:public/{WATCH_PRESSURE}/{WATCH_PRESSURE_OWNER}"
 # One invocation and clock, with independent checks for every original predicate.
 COUPLED_CHILDREN = {
+    **{f"case:public/{provider}/{owner}": (f"{provider}.{owner}", names)
+       for provider, (owner, names) in (MIXED_PUBLICATIONS | MIXED_ENGINE_CONTROLS).items()},
     DRILL_MANAGED_ROOT: ("DRILL.Managed", tuple(DRILL_MANAGED_CHILDREN)),
     f"case:public/{ARCHIVE_ASYNC}/{ARCHIVE_ASYNC_OWNER}": (
         f"{ARCHIVE_ASYNC}.{ARCHIVE_ASYNC_OWNER}", ("held-writer-terminal",)),
     WATCH_PRESSURE_ROOT: (f"{WATCH_PRESSURE}.{WATCH_PRESSURE_OWNER}", WATCH_PRESSURE_CHILDREN),
+    f"case:public/{LEGAL_EXPLORE}/{LEGAL_EXPLORE_OWNER}": (
+        f"{LEGAL_EXPLORE}.{LEGAL_EXPLORE_OWNER}", LEGAL_EXPLORE_CHILDREN),
 }
 # Only these leaves of each larger owner share an invocation. Each leaf
 # must prove its own ordered predicates without claiming a clock per arm.
 COUPLED_PROBES = {
     FOCUS_GAMEPLAY_ROOT: RIDGE_FOCUS_COUPLED,
     REACH_ROOT: REACH_COUPLED,
+    **{f"case:public/SCENARIOS/{selector.split('.', 1)[1]}": {selector: names}
+       for selector, names in MIXED_SCENARIO_CONTROLS.items()},
     TRAIL_ROOT: TRAIL_PROBE_COUPLED,
     SITING_ROOT: {SITING_BANK: SITING_COUPLED},
 }
@@ -512,8 +522,11 @@ BOARD_LIBRARY_SHORT = (
 # These ordinary controls joined Board Library after the original freeze.
 BOARD_LIBRARY_SUPPLEMENTAL = ("deposit-access", "occupied-crew")
 
+NORTH_REPORT_ROOT = f"case:public/NORTH_REPORT/{NORTH_REPORT_OWNER}"
+NORTH_REPORT_DIRECT = {f"NORTH_REPORT.{name}" for name in NORTH_REPORT_CASES} - {NORTH_REPORT_ORDERS}
 DIRECT_GAMEPLAY_BINDINGS = {
     **{(BOARD_LIBRARY_ROOT, name): name for name in (*BOARD_LIBRARY_SHORT, BOARD_LIBRARY_LIVE)},
+    **{(NORTH_REPORT_ROOT, name): name for name in NORTH_REPORT_CASES},
     **{("case:public/SCENARIOS/DuelChecks.RecordedCrossings", f"Crossing{arm}"):
        f"DuelChecks.Crossing{arm}" for arm in ("First", "Second")},
     **{("case:public/FRONTIER/DuelChecks.FrontierArea", f"FrontierClaims/{seed}/{width.lower()}"):
@@ -525,6 +538,15 @@ DIRECT_GAMEPLAY_BINDINGS = {
        for seat in (0, 1)},
     (TACTICAL_ROOT, "TacticalCrew"): "DuelChecks.TacticalCrew",
 }
+
+
+def sight_roster_identity(selector, owner):
+    provider, _, name = selector.partition(".")
+    return f"case:public/{provider}/{owner}", name
+
+
+SIGHT_ROSTER_BINDINGS = {sight_roster_identity(selector, owner): selector
+                        for selector, owner in SIGHT_ROSTER_DIRECT.items()}
 
 
 def reviewed_gameplay(catalogue, admissions):
@@ -740,7 +762,26 @@ def reviewed_gameplay(catalogue, admissions):
                       and routes[COAST_EXPEDITION_COUNTERPART][1:3] == ["RIDGE_OPENINGS", COAST_EXPEDITION_OWNER]
                       and routes[COAST_EXPEDITION_COUNTERPART][5] == COAST_EXPEDITION_ROOT,
                       "Changed Coast Expedition counterpart")
+    workspace.require({(root, name) for root, name, kind in additional
+                       if (root, name) in SIGHT_ROSTER_BINDINGS and kind == short} == SIGHT_ROSTER_BINDINGS.keys(),
+                      "Missing or reclassified direct Sighting Gap or Roster Wire case")
+    north = {name: kind for root, name, kind in additional if root == NORTH_REPORT_ROOT}
+    workspace.require(north == dict.fromkeys(NORTH_REPORT_CASES, short)
+                      and tuple(catalogue["managedProbeChildren"].get(NORTH_REPORT_OWNER, ())) == NORTH_REPORT_CASES,
+                      "Changed original North Report dispatch or classification")
+    for provider, (owner, names) in (MIXED_PUBLICATIONS | MIXED_ENGINE_CONTROLS).items():
+        original = {name: kind for root, name, kind in additional if root == f"case:public/{provider}/{owner}"}
+        workspace.require(original == dict.fromkeys(names, short),
+                          f"Changed original coupled service predicates for {provider}")
+    for selector, names in MIXED_SCENARIO_CONTROLS.items():
+        _, _, owner = selector.partition(".")
+        root = f"case:public/SCENARIOS/{owner}"
+        workspace.require({name: kind for original, name, kind in additional if original == root}
+                          == dict.fromkeys(names, short), f"Changed original coupled scenario predicates for {selector}")
     for root, name, kind in additional + roster_fixed:
+        if f"SCENARIOS.{root.rsplit('/', 1)[-1]}" in MIXED_SCENARIO_CONTROLS and root.startswith("case:public/SCENARIOS/"):
+            # These predicates belong to the existing unsplit authored ticket.
+            continue
         _, provider, owner, _, _, _ = routes[root]
         if (root, name) in ROLE_COAST_BINDINGS:
             expected.append((root, name, f"{provider}.{ROLE_COAST_BINDINGS[root, name]}"))
@@ -756,6 +797,12 @@ def reviewed_gameplay(catalogue, admissions):
             continue
         if (root, name) in live_originals:
             # The original call still runs. It qualifies none of its predicates.
+            continue
+        if (root, name) in SIGHT_ROSTER_BINDINGS:
+            selector = SIGHT_ROSTER_BINDINGS[root, name]
+            workspace.require(catalogue["managedProbeChildren"].get(owner, ()).count(name) == 1,
+                              f"Missing or duplicate direct Sighting Gap or Roster Wire selector for {root}/{name}")
+            expected.append((root, name, selector))
             continue
         if (root, name) in DIRECT_GAMEPLAY_BINDINGS:
             suffix = DIRECT_GAMEPLAY_BINDINGS[root, name]
@@ -924,7 +971,8 @@ def reviewed_gameplay(catalogue, admissions):
         for ticket, expected in probes.items():
             children = {(owner, name) for name in expected}
             suite, _, suffix = ticket.partition(".")
-            workspace.require(suite == provider and expansion.count(suffix) == 1 and expected
+            unsplit = ticket in MIXED_SCENARIO_CONTROLS and suffix == parent and not expansion
+            workspace.require(suite == provider and (unsplit or expansion.count(suffix) == 1) and expected
                               and len(children) == len(expected) and children <= identities
                               and children.isdisjoint(coupled) and children.isdisjoint(bindings)
                               and children.isdisjoint(multiple),
@@ -1682,6 +1730,26 @@ def account_gameplay_timing(reviewed, managed_execution):
                                   f"Direct FlightContacts assertion reported live timing for {selector}")
                 totals["shortDirectCovered"] += 1
                 disposition = "direct-assertion"
+            elif selector in SIGHT_ROSTER_DIRECT:
+                workspace.require(short_direct and SIGHT_ROSTER_BINDINGS.get(identity) == selector,
+                                  "Misbound direct Sighting Gap or Roster Wire assertion")
+                if row is None:
+                    disposition = "missing-timing"
+                else:
+                    verify_observations(selector, (), row)
+                    totals["shortDirectCovered"] += 1
+                    disposition = "direct-assertion"
+            elif selector in NORTH_REPORT_DIRECT:
+                workspace.require(short_direct and identity == (NORTH_REPORT_ROOT, selector.split(".", 1)[1]),
+                                  "Misbound direct North Report assertion")
+                if row is None:
+                    disposition = "missing-timing"
+                else:
+                    workspace.require(row.get("CaseId") == selector and row.get("Passed") is True and
+                                      row.get("Complete") is False and row.get("LiveTicks") == 0,
+                                      "Changed direct North Report result")
+                    totals["shortDirectCovered"] += 1
+                    disposition = "direct-assertion"
             elif row is None:
                 disposition = "missing-timing"
             elif row.get("CaseId") != selector or row.get("Passed") is not True:

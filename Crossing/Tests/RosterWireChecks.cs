@@ -645,7 +645,7 @@ namespace Crossing
         private static void PairedLiveSiteRows(int n)
         {
             const int seats=RidgeCapacity.PairedSeats;
-            var game=LoadRosterWire($"paired-live-{n}",n);
+            var game=LoadRosterWire($"paired-live-{n}",out _,startGameplay:false,pairedSites:n);
             var scale=game.Scale;
             game.StageSiteRows();
             var view=game.View(0);
@@ -675,7 +675,7 @@ namespace Crossing
             const int seats=RidgeCapacity.PairedSeats;
             // Reuse a single occupied position. Public issued IDs remain
             // distinct even after their dense generations have retired.
-            var fog=LoadRosterWire("paired-held-rows");
+            var fog=LoadRosterWire("paired-held-rows",out _,startGameplay:false);
             var map=fog.CheckpointTerrain;
             var held=fog.View(0);
             var first=new SeatReceiver();
@@ -971,7 +971,7 @@ namespace Crossing
         private static void ExplicitLiveSiteRows()
         {
             const int count=RidgeCapacity.Participants;
-            var game=LoadRosterWire("explicit-live-rows");
+            var game=LoadRosterWire("explicit-live-rows",out _,startGameplay:false);
             var scale=game.Scale;
             game.StageSiteRows();
             int viewer=count-1;
@@ -995,7 +995,7 @@ namespace Crossing
         private static void ExplicitMixedSiteRows()
         {
             const int count=RidgeCapacity.Participants;
-            var fog=LoadRosterWire("explicit-mixed-rows");
+            var fog=LoadRosterWire("explicit-mixed-rows",out _,startGameplay:false);
             var scale=fog.Scale;
             int sites=scale.Profile.Sites;
             int remembered=checked(count*sites+1);

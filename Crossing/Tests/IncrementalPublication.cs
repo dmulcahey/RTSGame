@@ -2536,6 +2536,9 @@ namespace Crossing
                         next.Contacts[n]==prior.Contacts[n],"Quiet row was republished");
             }
 
+            Scenario.ObserveDirectOutcome("PUBLICATION_DELTA","publication-reuse",
+                new { Physical=physical, Visible=visible, Audiences=quiet.Length,
+                    Quiet=quiet.All(v=>v.ProjectionWork==(0,0,0)) });
             // Same id, kind, seat and cell, with a fresh roster attachment.
             game.StageObservedTransfer(owner,id);
             var replaced=publish();
@@ -2560,6 +2563,12 @@ namespace Crossing
                 transferred[0].Selection.ChangedSince(first[0].Selection,0),
                 "An old base token or recipient disclosed a transferred plan");
 
+            Scenario.ObserveDirectOutcome("PUBLICATION_DELTA","publication-transfer",
+                new { Before=original.Seat, After=transferred[1].ReportedContact(id)!.Seat,
+                    PreviousSighting=original.Sighting, CurrentSighting=transferred[1].ReportedContact(id)!.Sighting,
+                    NewPrivate=transferred[recipient+1].ReportedContact(id)!.HasOwnerFacts,
+                    OldPrivate=transferred[owner+1].ReportedContact(id)?.HasOwnerFacts==true });
+            // Exercise production queue capture. A second order has
             // Exercise production queue capture. A second order has the
             // same queue length, coordinates and actor, only heading changes.
             game.StageProjection(id,false,0);
@@ -2614,6 +2623,10 @@ namespace Crossing
             Require(altered!=old && old.Orders[0].Action==Maneuver.Stop,"Order-only change reused old payload");
             scratch.SeenAfter++;
             Require(scratch.Seal(altered)!=altered,"Ignored a changed sighting fence");
+            Scenario.ObserveDirectOutcome("PUBLICATION_DELTA","private-order-and-retained-lens",
+                new { OldHeading=order[recipient+1].ReportedContact(id)!.Orders.Single().Heading,
+                    CurrentHeading=current.Orders.Single().Heading, Immutable=rejected,
+                    Retained=privateBytes.SequenceEqual(SeatPacket(held)) });
             Console.WriteLine("PASS incremental Watch, cold and repeated cuts, exact private packets, recycling and retained readers");
         }
     }

@@ -142,6 +142,157 @@ class Dispatch(unittest.TestCase):
             markers.append(f"FAMILY {selector} {'passed' if passed else 'failed'} elapsed_us={timing['WallUs']}")
         log.write_text(prose + "\n".join(markers) + "\n")
 
+    def test_sighting_and_roster_direct_tickets_require_exact_typed_evidence(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        admissions = {route[0]: route[4] for route in catalogue["managedRoutes"]}
+        report = checkout.reviewed_gameplay(catalogue, admissions)
+        identities = checkout.SIGHT_ROSTER_BINDINGS
+        cases = [case for case in report["caseBindings"]
+                 if (case["root"], case["predicate"]) in identities]
+        self.assertEqual(len(cases), 26)
+        self.assertEqual({case["selector"] for case in cases}, set(identities.values()))
+        self.assertTrue(all(case["classification"] == "short-direct" for case in cases))
+        for probe in ("sight.stationary", "paired-live-128"):
+            case = next(case for case in cases if case["predicate"] == probe)
+            selector = case["selector"]
+            provider = selector.partition(".")[0]
+            log = self.folder / "direct.log"
+
+            def read():
+                assertions = []
+                evidence, _, _ = checkout.scenario.case_log(log, assertions=assertions)
+                self.assertEqual(len(assertions), 1)
+                return evidence["caseMetrics"][0], assertions
+
+            self.write_probe(log, selector, [], prose="PASS incidental wording\n")
+            timing, claims = read()
+            original = log.read_text()
+            self.write_probe(log, selector, [], prose="Diagnostic wording only\n")
+            self.assertEqual(read(), (timing, claims))
+
+            review = dict(caseBindings=[case], allDueResolved=False)
+            checkout.account_gameplay_timing(review, {provider: {"cases": {selector: {
+                "status": "passed", "timing": timing}}}})
+            self.assertEqual(case["timing"]["disposition"], "direct-assertion")
+            self.assertEqual(review["timingCoverage"]["shortDirectCovered"], 1)
+            self.assertEqual(review["timingCoverage"]["allAtOrAboveThreshold"], 0)
+
+            marker, result = original.splitlines()[1:]
+            for lines in ([result], [marker.replace(selector, provider + ".wrong"), result],
+                          [marker, marker, result], [marker.replace('"LiveTicks": 0', '"LiveTicks": 1'), result]):
+                with self.subTest(selector=selector, lines=lines):
+                    log.write_text("\n".join(lines) + "\n")
+                    with self.assertRaises(ValueError):
+                        read()
+
+        bad = deepcopy(catalogue)
+        children = bad["reviewedGameplayDue"]["childSelectors"]
+        children.remove(next(binding for binding in children if binding[1] == "sight.stationary"))
+        with self.assertRaisesRegex(ValueError, "reviewed gameplay case selector"):
+            checkout.reviewed_gameplay(bad, admissions)
+
+    def test_mixed_north_and_publication_use_each_independent_assertion_once(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        admissions = {route[0]: route[4] for route in catalogue["managedRoutes"]}
+        review = checkout.reviewed_gameplay(catalogue, admissions)
+        cases = [row for row in review["caseBindings"] if row["root"].split("/")[1] in {
+            "NORTH_REPORT", "AUDIENCE_HANDOFFS", "PUBLICATION"}]
+        self.assertEqual(len(cases), 9)
+        self.assertTrue(all(row["classification"] == "short-direct" for row in cases))
+        self.assertEqual(len({row["selector"] for row in cases if row["selector"]}), 5)
+        self.assertEqual(len({row["assertedWith"] for row in cases if "assertedWith" in row}), 2)
+
+        log = self.folder / "mixed.log"
+        selector = "NORTH_REPORT.north-orders"
+        facts = dict(StartTick=4, EndTick=5, Before=3, After=3, SameWeapons=True)
+        self.write_probe(log, selector, [("north-orders", facts)], live_ticks=1)
+        original = log.read_text()
+
+        def read():
+            evidence, _, _ = checkout.scenario.case_log(log)
+            return evidence["caseMetrics"][0]
+
+        log.write_text(original.replace('"AcceptedOrders": 0', '"AcceptedOrders": 5')
+                       .replace('"RejectedOrders": 0', '"RejectedOrders": 1'))
+        self.assertEqual(read()["LiveTicks"], 1)
+        for changed in (log.read_text().replace('"EndTick": 5', '"EndTick": 6'),
+                        log.read_text().replace('"AcceptedOrders": 5', '"AcceptedOrders": 4'),
+                        log.read_text().split("\n", 1)[1], original):
+            with self.subTest(changed=changed):
+                log.write_text(changed)
+                with self.assertRaises(ValueError):
+                    read()
+
+        checkout.account_gameplay_timing(review, {})
+        self.assertEqual(review["timingCoverage"]["allAtOrAboveThreshold"], 0)
+        children = catalogue["managedProbeChildren"]["DuelChecks.NorthReportChecks"]
+        children[0], children[1] = children[1], children[0]
+        with self.assertRaisesRegex(ValueError, "North Report"):
+            checkout.reviewed_gameplay(catalogue, admissions)
+
+    def test_coupled_audience_and_publication_reject_missing_and_changed_service_results(self):
+        from feature_evidence import verify_direct_outcomes
+        for provider, owner, outcomes in (
+            ("AUDIENCE_HANDOFFS", "DuelChecks.AudienceHandoffs", [
+                ("private-audience-admission", dict(Seat=0, OwnerAccepted=True, ForeignSeatAccepted=False,
+                                                    FullAccepted=False, Published=True)),
+                ("same-tick-revocation-and-origin", dict(OldTick=0, CurrentTick=0, RestoredTick=0, GrantBefore=True,
+                                                        GrantAfter=False, DraftDisplayed=False, DraftQueued=False,
+                                                        StaleQueued=False, RestoredQueued=False, StrippedQueued=False))]),
+            ("PUBLICATION", "PublicationChecks.Run", [
+                ("private-opening-and-parallel-readers", dict(Audiences=9, Full=True, PrivateOpening=True)),
+                ("failed-reader-retry-and-held-transfer", dict(HeldSeat=3, CurrentSeat=5, HeldTick=1, CurrentTick=1,
+                                                               HeldSighting=21, CurrentSighting=22, HeldPacket=True,
+                                                               HeldOwnerPacket=True, CurrentPrivate=True, FormerPrivate=False))]),
+        ):
+            completion = [("case-complete", dict(Owner=owner, Passed=True))]
+            self.assertEqual(verify_direct_outcomes(provider, (owner,), outcomes + completion), (owner,))
+            altered = deepcopy(outcomes)
+            altered[0][1][next(iter(altered[0][1]))] = -1
+            for bad in (outcomes[:-1], outcomes[::-1], altered):
+                with self.subTest(provider=provider, bad=bad), self.assertRaises(ValueError):
+                    verify_direct_outcomes(provider, (owner,), bad + completion)
+
+    def test_mixed_engine_and_scenario_controls_have_exact_coupled_results(self):
+        from feature_evidence import verify_direct_outcomes
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        admissions = {route[0]: route[4] for route in catalogue["managedRoutes"]}
+        reviewed = checkout.reviewed_gameplay(catalogue, admissions)
+        rows = [row for row in reviewed["caseBindings"] if row["root"] in checkout.COUPLED_CHILDREN
+                and row["root"].split("/")[1] in {"ACTOR_COLUMNS", "CANDIDATE_KERNEL", "HOST_CADENCE",
+                                                 "PUBLICATION_DELTA"} or
+                row.get("assertedWith") in checkout.MIXED_SCENARIO_CONTROLS]
+        self.assertEqual(len(rows), 26)
+        self.assertTrue(all(row["selector"] is None and row["classification"] == "short-direct" for row in rows))
+
+        provider, owner = "CANDIDATE_KERNEL", "CandidateKernelChecks.Run"
+        comparison = dict(StartTick=1, SerialTick=3, HostTick=3, PackedTick=3, SeatCount=4,
+                          CombatWords=1, SightWords=1, Failed=False, Live=0)
+        outcomes = [("live-kernel-parity", comparison), ("ordered-kernel-column-release", dict(Live=0, HostBurst=0)),
+                    ("case-complete", dict(Owner=owner, Passed=True))]
+        self.assertEqual(verify_direct_outcomes(provider, (owner,), outcomes), (owner,))
+        for key, value in (("HostTick", 2), ("SightWords", 0), ("Live", 1)):
+            changed = deepcopy(outcomes)
+            changed[0][1][key] = value
+            with self.assertRaises(ValueError):
+                verify_direct_outcomes(provider, (owner,), changed)
+
+        selector = "SCENARIOS.DuelChecks.DivergenceChecks"
+        log = self.folder / "divergence.log"
+        observations = [("divergence-command", dict(Tick=5, Phase="Command", Applied=1, Inputs=1, Related=True)),
+                        ("divergence-travel-and-reduced-replay",
+                         dict(Tick=7, Phase="Travel", Applied=2, Inputs=2, ReducedRelated=0, SameField=True))]
+        self.write_probe(log, selector, observations)
+        claims = {}
+        checkout.scenario.case_log(log, claims=claims)
+        self.assertEqual(claims[selector]["children"], [key for key, _ in observations])
+        changed = deepcopy(observations)
+        changed[1][1]["Phase"] = "Command"
+        for invalid in (changed, observations[1:], observations[::-1]):
+            self.write_probe(log, selector, invalid)
+            with self.assertRaises(ValueError):
+                checkout.scenario.case_log(log)
+
     def test_live_gameplay_timing_counts_complete_current_cases_once(self):
         cases = [dict(root="case:public/ROUTE/Traffic", predicate=name, selector=f"ROUTE.{name}",
                       classification="short-direct" if name == "Turn" else "eligible-candidate")
@@ -330,13 +481,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1068, 487), (emitted, 1098, 457)):
+        for state, exact, unbound in ((original, 1099, 474), (emitted, 1129, 444)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
-                             (1664, 1141, 523))
+                             (1725, 1141, 584))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 109)
+            self.assertEqual(report["coupledAssertionBindings"], 152)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -357,7 +508,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1068 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1099 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -1189,7 +1340,9 @@ class Dispatch(unittest.TestCase):
             checkout.inventory(missing, items)
 
         duplicate = deepcopy(catalogue)
-        eligible = duplicate["reviewedGameplayDue"]["unbound"][0][1]
+        eligible = next(group for root, group, _ in duplicate["reviewedGameplayDue"]["unbound"]
+                        if root == "case:public/DEPOT_STATE/DuelChecks.FieldProjectChecks")
+        self.assertEqual(eligible, ["FieldProject/seat-0", "FieldProject/seat-1"])
         eligible[1] = eligible[0]
         with self.assertRaisesRegex(ValueError, "Duplicate or misbound original gameplay case"):
             checkout.inventory(duplicate, items)

@@ -556,6 +556,7 @@ namespace Crossing
                 "Candidate kernels started from different states");
             var allocator=new Duel.GridAllocator();
             using var lease=bound.CheckGridAttachment(allocator);
+            int start=reference.Tick;
             for(int i=0;i<2;i++)
             {
                 parallel.Step();
@@ -586,6 +587,10 @@ namespace Crossing
                 "Missing real combat, sight or serial control");
             lease.Dispose();
             Require(allocator.Live==0,"Candidate columns survived the last reader");
+            Scenario.ObserveDirectOutcome("CANDIDATE_KERNEL","live-kernel-parity",
+                new { StartTick=start, SerialTick=reference.Tick, HostTick=parallel.Tick, PackedTick=bound.Tick,
+                    SeatCount=reference.SeatCount, CombatWords=packed.BurstCombatWords,
+                    SightWords=packed.BurstSightWords, Failed=packed.Failed, Live=allocator.Live });
             MatchFixtures.Create(4).CheckRangeBoundary();
             var orderedVector=new Kernel(null,false,true);
             foreach(var kernel in new[] { new Kernel(null,true,true), orderedVector, CandidateKernelChecks.PackedControl() })
@@ -595,6 +600,8 @@ namespace Crossing
                     ordered.CheckOrderedBatch(kernel,!kernel.Serial && kernel!=orderedVector);
                 Require(allocator.Live==0,"Paired scan retained a grid column");
             }
+            Scenario.ObserveDirectOutcome("CANDIDATE_KERNEL","ordered-kernel-column-release",
+                new { Live=allocator.Live, HostBurst=orderedVector.BurstWords });
             Console.WriteLine($"Ordered host scan {orderedVector.BatchTrace()}");
             Console.WriteLine($"PASS Real candidate masks, signed edges, tail, worker recovery, serial match and views. {actual}");
         }
