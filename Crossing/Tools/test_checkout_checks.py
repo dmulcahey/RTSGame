@@ -435,7 +435,9 @@ class Dispatch(unittest.TestCase):
             if selector == checkout.SPECIALIST_BRIDGES:
                 owners = checkout.specialist_spans(owners, set())
             ordered = checkout.ENDINGS_SPANS.get(selector, [name for spans in owners.values() for name in spans])
-            add(selector, ordered)
+            outcome = add(selector, ordered)
+            if selector in checkout.WORLD_INTERVALS:
+                outcome["verifiedChildren"] = ordered.copy()
         for case in cases:
             ticket = case.get("assertedWith")
             children = checkout.COUPLED_PROBES.get(case["root"], {}).get(ticket)
@@ -469,12 +471,12 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(len(omitted), 11)
             self.assertTrue(omitted <= clocks)
             clocks -= omitted
-            self.assertEqual(len(clocks), 949)
+            self.assertEqual(len(clocks), 957)
             totals = reviewed["timingCoverage"]
             self.assertEqual(totals["executionScope"], "ordinary")
             self.assertEqual(totals["opening"]["standardEconomy"], "official-held")
             self.assertEqual(totals["nonSuite"]["held"], 10)
-            self.assertEqual(totals["timingRoutes"], dict(individual=696, ownedSpans=251, bundles=2))
+            self.assertEqual(totals["timingRoutes"], dict(individual=696, ownedSpans=259, bundles=2))
             self.assertEqual((totals["allDue"], totals["strictMajorityRequired"],
                               totals["independentlyAttributable"]), (1788, 895, len(clocks)))
             self.assertEqual(earned(), clocks)
@@ -494,6 +496,14 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(len(earned()), 895)
             self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], 895)
             self.assertIs(reviewed["timingCoverage"]["strictMajorityVerified"], True)
+
+            for selector in (checkout.BEACH_CONVOY, checkout.FREIGHT_TICKET):
+                live = dispatch[selector.split(".", 1)[0]]["cases"][selector]
+                names = live["verifiedChildren"]
+                live["verifiedChildren"] = names[:-1]
+                with self.assertRaisesRegex(ValueError, "Missing verified world"):
+                    earned()
+                live["verifiedChildren"] = names
 
             broken = dispatch["TACTICS"]["cases"]["TACTICS.DuelChecks.BrokenSupply"]["timing"]
             broken["Spans"].pop()
@@ -734,13 +744,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1285, 35), (emitted, 1315, 0)):
+        for state, exact, unbound in ((original, 1289, 35), (emitted, 1323, 0)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1724, 1142, 582))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 409 if state is emitted else 404)
+            self.assertEqual(report["coupledAssertionBindings"], 401 if state is emitted else 400)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -761,7 +771,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1285 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1289 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -930,20 +940,29 @@ class Dispatch(unittest.TestCase):
         self.check_contention_evidence(catalogue)
 
     def check_partitioned_originals(self, emitted, items, before, after):
-        """Only the 30 reviewed identities gain a binding. Every live original stays due."""
+        """Verify the original split plus four independently timed freight worlds."""
         was, now = ({(row["root"], row["predicate"]): row for row in report["caseBindings"]} for report in (before, after))
         bound = {(root, name): selector for root, name, selector in emitted["reviewedGameplayDue"]["childSelectors"][:30]}
         self.assertEqual(bound.keys(), {(root, name) for root, _, names in PARTITIONS for name in names})
         self.assertEqual(list(now), list(was))
         self.assertEqual({key: row["classification"] for key, row in now.items()},
                          {key: row["classification"] for key, row in was.items()})
-        self.assertEqual({key: row["selector"] for key, row in now.items() if row["selector"] != was[key]["selector"]}, bound)
+        freight = {(LANDMARK_ROOT, name): f"RIDGE_ROLES.{LANDMARKS}.Live.FreightProfiles"
+                   for name in LIVE_CALLS["FreightProfiles"]}
+        self.assertEqual({key: row["selector"] for key, row in now.items() if row["selector"] != was[key]["selector"]},
+                         bound | freight)
         retained = {(LANDMARK_ROOT, name): f"RIDGE_ROLES.{LANDMARKS}.Live.{method}"
                     for method, predicates in LIVE_CALLS.items() for name in predicates}
         unchanged = was.keys() - bound.keys() - retained.keys()
         self.assertEqual({key: now[key] for key in unchanged}, {key: was[key] for key in unchanged})
         for key, ticket in retained.items():
             self.assertEqual((was[key]["selector"], was[key]["execution"]), (None, "unbound"))
+            if key in freight:
+                self.assertEqual((now[key]["selector"], now[key]["execution"]), (ticket, "not-selected"))
+                self.assertNotIn("assertedWith", now[key])
+                self.assertEqual(was[key]["timing"], {"disposition": "unbound"})
+                self.assertEqual(now[key]["timing"], {"disposition": "no-current-evidence"})
+                continue
             self.assertEqual((now[key]["selector"], now[key]["execution"], now[key]["assertedWith"]),
                              (None, "not-selected", ticket))
             self.assertEqual(was[key]["timing"], {"disposition": "unbound"})

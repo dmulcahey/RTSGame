@@ -283,6 +283,36 @@ class FeatureEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "executable result"):
             evidence.verify_observations(selector, rows, dict(result, CaseId="ESTUARY.DuelChecks.BeachConvoy"))
 
+    def test_independent_worlds_require_their_own_ticks_and_orders(self):
+        for convoy in (False, True):
+            rows, spans = [], []
+            selector = evidence.BEACH_CONVOY if convoy else evidence.FREIGHT_TICKET
+            for i in range(4):
+                ticks = 101 + i
+                if convoy:
+                    name = f"beach-convoy/{'WC'[i // 2]}-seat-{i % 2}"
+                    facts = dict(Seat=i % 2, SurveyStamp=734 + i, MapSpan=40000 if i >= 2 else 0,
+                                 Ferry=1, Worker=2, Guard=3, LoadedTick=10, ReleaseTick=12,
+                                 LandedTick=17, PaidTick=71 + i, Delivered=7, Evacuated=2)
+                else:
+                    payload = "Radiator" if i >= 2 else "Workshop"
+                    name = f"FreightProfiles/{payload}/{'return' if i % 2 else 'advance'}"
+                    facts = dict(Payload=payload, Returning=bool(i % 2), Lot=3, Maximum=750, Health=375,
+                                 Started=90, Tick=90 + ticks)
+                rows.append((name, facts))
+                spans.append(dict(Name=name, LiveTicks=ticks, HeldSteps=0, ActorRows=2000, LiveUs=117,
+                                  AcceptedOrders=16 if convoy else (8 if i % 2 else 5), RejectedOrders=3))
+
+            def verify(parts):
+                return evidence.verify_observations(selector, rows, dict(
+                    CaseId=selector, Passed=True, Complete=True, SpanCount=len(parts),
+                    Spans=parts, LiveTicks=sum(part["LiveTicks"] for part in parts)))
+            self.assertEqual(verify(spans)["children"], [name for name, _ in rows])
+            transferred = [dict(spans[0], LiveTicks=102), dict(spans[1], LiveTicks=101), *spans[2:]]
+            for bad in (transferred, spans[:-1], spans[::-1], [dict(spans[0], RejectedOrders=2), *spans[1:]]):
+                with self.assertRaises(ValueError):
+                    verify(bad)
+
     def test_projectile_archive_accounts_only_for_four_fresh_openings(self):
         selector = "COMBAT_ARCHIVE.ProjectileArchive"
         names = ("projectile-wide-initial", "projectile-wide-maximum", "projectile-wide-fence",

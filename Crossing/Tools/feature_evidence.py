@@ -810,6 +810,22 @@ ESTUARY_COUPLED = {f"ESTUARY.DuelChecks.{owner}": predicates for owner, predicat
 }.items()}
 
 
+BEACH_CONVOY = "ESTUARY.DuelChecks.BeachConvoy"
+
+
+def verify_branch_intervals(selector, result, intervals):
+    # Use the independent transition ticks and order counts of each world.
+    # A successful aggregate cannot transfer its clock to a sibling.
+    spans = result.get("Spans", ())
+    require(result.get("Complete") is True and result.get("SpanCount") == len(spans) == len(intervals)
+            and result.get("LiveTicks") == sum(ticks for _, ticks, _, _ in intervals),
+            f"Missing world intervals for {selector}")
+    for span, (name, ticks, accepted, refused) in zip(spans, intervals, strict=True):
+        require(ticks > 0, f"Missing transition for {name}")
+        verify_probe_facts(span, name, Name=name, LiveTicks=ticks, LiveUs=positive_int,
+                           HeldSteps=0, ActorRows=positive_int, AcceptedOrders=accepted, RejectedOrders=refused)
+
+
 def verify_estuary_outcomes(selector, observations, result):
     names = ESTUARY_COUPLED[selector]
     require(result.get("CaseId") == selector and result.get("Passed") is True,
@@ -907,6 +923,11 @@ def verify_estuary_outcomes(selector, observations, result):
             check(Seat=seat, Builder=p, Node=n, Ferry=p, Patrol=p, Tick=p, Resident=True, LandOrders=p)
             require(len({row["Builder"], row["Ferry"], row["Patrol"]}) == 3,
                     "Coastal decision chain substituted an actor")
+    if selector == BEACH_CONVOY and result.get("Complete") is True:
+        # Each saved ready-at-zero world runs one more second at 30 Hz
+        # after the first payment to detect any duplicate credit.
+        verify_branch_intervals(selector, result, [(name, row["PaidTick"] + 30, 16, 3)
+                                                   for name, row in observations])
     return dict(children=list(names))
 
 
@@ -2834,7 +2855,7 @@ def role_arguments():
     }
     landmark = {
         f"FreightProfiles/{payload}/{mode}": dict(Payload=payload, Returning=returning, Lot=positive_int,
-            Maximum=positive_int, Health=nonnegative_int, Tick=nonnegative_int)
+            Maximum=positive_int, Health=nonnegative_int, Started=nonnegative_int, Tick=positive_int)
         for payload in ("Workshop", "Radiator")
         for mode, returning in (("advance", False), ("return", True))
     }
@@ -3246,8 +3267,8 @@ def verify_control_members(selector, observations, metric):
         verify_probe_facts(row, selector, **fields)
     if selector == SPECIALIST_BRIDGES:
         intervals = specialist_spans(intervals, {name for name, row in observations if row["WithdrewGun"]})
-    # The retained FreightProfiles method is a single live invocation. Its
-    # observations and spans are required, but none is an independent ticket.
+    # Each payload and direction opens an independent occupied match.
+    # The four intervals share a ticket, never the same simulation ticks.
     names = list(members) if selector == FREIGHT_TICKET else [
         name for group in intervals.values() for name in group]
     # Only the original 341-step recording is timed. Its three resumed
@@ -3262,6 +3283,10 @@ def verify_control_members(selector, observations, metric):
         require(metric and metric.get("Passed") is True and metric.get("CaseId") == case and
                 ((metric.get("Complete") is True and [row["Name"] for row in metric["Spans"]] == names)
                  or (case == selector and metric.get("Complete") is False and not metric.get("Spans"))), reason)
+    if selector == FREIGHT_TICKET and metric["Complete"]:
+        verify_branch_intervals(selector, metric, [
+            (name, row["Tick"] - row["Started"], 8 if row["Returning"] else 5, 3)
+            for name, row in observations])
     if selector == SPECIALIST_BRIDGES:
         expected_ticks = []
         for row in rows:

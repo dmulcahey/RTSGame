@@ -34,7 +34,7 @@ from feature_evidence import (FOCUS_OPENING_ASSERTIONS, SELECTED_CROSSING, CROSS
                               SPECIALIST_BRIDGES, specialist_spans,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
-                              RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, CARRYING_ROOT,
+                              RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, BEACH_CONVOY, FREIGHT_TICKET, CARRYING_ROOT,
                               FOCUS_SUPPLY_SPANS, FOCUS_SUPPLY_COUPLED, FOCUS_SUPPLY_SHORT,
                               FOCUS_ENGINEERING_SPANS, FOCUS_ENGINEERING_COUPLED, FOCUS_COLLAPSE,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
@@ -277,6 +277,8 @@ STANDING_DIRECT = {key: selector for selector, (key, spans) in STANDING_CONTRACT
 
 
 def shared_span_owners(selector):
+    if selector in WORLD_INTERVALS:
+        return WORLD_INTERVALS[selector]
     if selector in CONTROL_SPANS:
         return CONTROL_SPANS[selector]
     if selector in PLAY_ORDERS_SPANS:
@@ -423,6 +425,14 @@ for _selector, _names in CONTROL_COUPLED.items():
         _probes = COUPLED_PROBES.setdefault(CONTROL_ROOTS[_selector], {})
         workspace.require(_selector not in _probes, f"Duplicate observed owner for {_selector}")
         _probes[_selector] = _names
+
+# These tickets still require the full child assertion stream. Each
+# predicate additionally owns exactly one independently timed match.
+WORLD_INTERVALS = {
+    selector: {(root, name): (name,) for name in names}
+    for root, probes in COUPLED_PROBES.items() for selector, names in probes.items()
+    if selector in (BEACH_CONVOY, FREIGHT_TICKET)
+}
 
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
 ACTIVE_ROSTER_SEAT_CASES = {
@@ -1106,7 +1116,12 @@ def reviewed_gameplay(catalogue, admissions):
                               and children.isdisjoint(coupled) and children.isdisjoint(bindings)
                               and children.isdisjoint(multiple),
                               f"Changed observed probe bindings for {ticket}")
-            coupled.update(dict.fromkeys(children, ticket))
+            if ticket in WORLD_INTERVALS:
+                workspace.require(WORLD_INTERVALS[ticket].keys() == children,
+                                  f"Changed original world intervals for {ticket}")
+                bindings.update(dict.fromkeys(children, ticket))
+            else:
+                coupled.update(dict.fromkeys(children, ticket))
     bound = bindings.keys() | multiple.keys()
 
     def report(group):
@@ -2199,6 +2214,14 @@ def verify_partition_transitions(selector, owners, by_name):
                           and (not stable_rows or span["ActorRows"] > 0 and span["ActorRows"] % moved == 0),
                           f"Unexpected gameplay transition for {selector}/{span['Name']}")
 
+    if selector in WORLD_INTERVALS:
+        workspace.require(owners == WORLD_INTERVALS[selector], f"Changed world interval ownership for {selector}")
+        for name, span in by_name.items():
+            if selector == BEACH_CONVOY:
+                require_span(span, minimum=31, accepted=16, rejected=3)
+            else:
+                require_span(span, minimum=60, accepted=8 if name.endswith("/return") else 5, rejected=3)
+        return
     if selector in SITING_SPANS:
         for name, span in by_name.items():
             workspace.require(span["ActorRows"] > 0, f"Missing occupied siting work for {name}")
@@ -2586,6 +2609,9 @@ def account_gameplay_timing(reviewed, managed_execution):
         unavailable = NON_LIVE_TIMING.get(selector) if eligible else None
         if eligible and bound and not shared and not standing_direct and not unavailable:
             routes["ownedSpans" if selector in partitions else "individual"] += 1
+        if selector in WORLD_INTERVALS and result and result["status"] == "passed":
+            workspace.require(result.get("verifiedChildren") == [name for _, name in WORLD_INTERVALS[selector]],
+                              f"Missing verified world observations for {selector}")
         if not bound:
             disposition = "unbound"
         elif shared:
