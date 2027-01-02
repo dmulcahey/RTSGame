@@ -139,8 +139,8 @@ class Routing(unittest.TestCase):
         generators = {"Tools/test_generate_preparation_markers.py", "Tools/test_generate_preparation_partitions.py"}
         converter = "Tools/test_convert_preparation.py"
         for path, consumers in (
-                ("Tools/PreparationDiscovery/Program.cs", generators | {converter}),
-                ("Tools/PreparationDiscovery/Discovery.csproj", generators | {converter}),
+                ("Tools/PreparationDiscovery/Program.cs", generators | {converter, "Tools/test_compile.py"}),
+                ("Tools/PreparationDiscovery/Discovery.csproj", generators | {converter, "Tools/test_compile.py"}),
                 ("Tools/generate_preparation_markers.py", {"Tools/test_generate_preparation_markers.py"}),
                 ("Tools/generate_preparation_partitions.py", {"Tools/test_generate_preparation_partitions.py"}),
                 ("Tools/convert_preparation.py", generators | {converter}),

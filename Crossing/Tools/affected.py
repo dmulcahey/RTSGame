@@ -274,6 +274,8 @@ def owner_checks(area, paths):
                      "Dispatcher checks cannot approve artwork or authorize a player run.")
     elif area == "preparation":
         required.update(("SCENARIOS", "Tools/test_scenario.py", "Tools/test_generate_semantic_adapters.py"))
+        if DISCOVERY.intersection(paths):
+            required.add("Tools/test_compile.py")
         # The compiler emits the facts for both generators and the converter.
         # A single generator edit keeps its own provider and the shared checks.
         if (DISCOVERY.intersection(paths) or OPERATIONS in paths or "Tools/preparation_source.py" in paths

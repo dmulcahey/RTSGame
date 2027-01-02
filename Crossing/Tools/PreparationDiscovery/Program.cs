@@ -102,9 +102,11 @@ string[] readyOpenings={"DeployedMatch","Match","CrossingMatch","DeployedFieldDe
 string[] openings=readyOpenings.Concat(new[]{"ScaleBattle","Open","CapacityGame","AdminEconomy"}).ToArray();
 bool ReturnsGame(ITypeSymbol type) => type.ToDisplayString()=="Crossing.Duel" ||
     type is INamedTypeSymbol tuple && tuple.IsTupleType && tuple.TupleElements.Count(e=>e.Type.ToDisplayString()=="Crossing.Duel")==1;
-bool OrdinaryPair(SemanticModel model,InvocationExpressionSyntax call) =>
-    CompilerFacts.Operation(model,call) is Microsoft.CodeAnalysis.Operations.IInvocationOperation op &&
-    !op.Arguments.Any(arg=>arg.Parameter?.Name=="solo" && (!arg.Value.ConstantValue.HasValue || arg.Value.ConstantValue.Value is not false));
+// Both two-human and paired Solo openings can supply a deterministic prefix.
+bool FixedSoloMode(SemanticModel model,InvocationExpressionSyntax call) =>
+    CompilerFacts.Operation(model,call) is IInvocationOperation op &&
+    !op.Arguments.Any(arg=>arg.Parameter?.Name=="solo" &&
+        arg.Value.ConstantValue is not { HasValue:true,Value:bool });
 bool Same(ISymbol? left,ISymbol? right) => left!=null && SymbolEqualityComparer.Default.Equals(left,right);
 // Only these two production getters were reviewed as stable. This binds their
 // identity and shape, not their bodies: review them again if either changes.
@@ -144,7 +146,7 @@ IMethodSymbol? Opener(SemanticModel model,InvocationExpressionSyntax call)
     var owner=CompilerFacts.Model(compilation,inner.SyntaxTree);
     var target=Method(owner,inner);
     if(target==null || target.ContainingType.ToDisplayString()!="Crossing.DuelChecks" ||
-       target.ReturnType.ToDisplayString()!="Crossing.Duel" || !readyOpenings.Contains(target.Name) || !OrdinaryPair(owner,inner) ||
+       target.ReturnType.ToDisplayString()!="Crossing.Duel" || !readyOpenings.Contains(target.Name) || !FixedSoloMode(owner,inner) ||
        !inner.ArgumentList.Arguments.All(a=>PureArgument(owner,a.Expression)))
         return method;
     return target;
@@ -462,7 +464,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                     var openCalls=CompilerFacts.Calls(prior,true)
                         .Where(call=>Opener(model,call) is {} m && m.ContainingType.ToDisplayString()=="Crossing.DuelChecks" &&
                         readyOpenings.Contains(m.Name) &&
-                        ReturnsGame(m.ReturnType) && OrdinaryPair(model,call)).ToArray();
+                        ReturnsGame(m.ReturnType) && FixedSoloMode(model,call)).ToArray();
                     if(declared.Length==1 && openCalls.Length==1)
                     {
                         targetGames.Add(declared[0]);factory=Opener(model,openCalls[0])!.Name;
@@ -476,7 +478,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                     var priorFlow=CompilerFacts.Flow(model,stmts[idx-1]);
                     var declared=priorFlow?.VariablesDeclared.OfType<ILocalSymbol>().Where(l=>l.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)=="global::Crossing.Duel").ToArray() ?? Array.Empty<ILocalSymbol>();
                     var open=stmts[idx-1].DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Where(call=>Method(model,call) is {} m &&
-                        m.ContainingType.ToDisplayString()=="Crossing.Scenario" && m.Name=="Open" && OrdinaryPair(model,call)).ToArray();
+                        m.ContainingType.ToDisplayString()=="Crossing.Scenario" && m.Name=="Open" && FixedSoloMode(model,call)).ToArray();
                     if(declared.Length==1 && open.Length==1)
                     {
                         var g=declared[0];
@@ -693,7 +695,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
             {
                 var name=Opener(model,c);
                 if(name==null){failed=true;break;}
-                // An unrecognized factory may hide a solo, staged or impure world.
+                // An unrecognized factory may hide a staged or impure world.
                 if(name.ContainingType.ToDisplayString()=="Crossing.DuelChecks" && ReturnsGame(name.ReturnType) && !openings.Contains(name.Name)){failed=true;break;}
                 if(SupportedMethod(name) && !SupportedCall(model,c)){failed=true;break;}
                 if(name.Name is "Require" or "Assert" or "Until" or "Probe" or "CaptureCheckpoint" or "Fork" or "Staged" or "Step"){failed=true;break;}
@@ -704,10 +706,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                     name.DeclaringSyntaxReferences.Any(r=>r.SyntaxTree.FilePath.StartsWith(tests) && CompilerFacts.Calls(r.GetSyntax()).Any(x=>x.Expression.ToString() is "Require" or "Assert"))){failed=true;break;}
                 if(openings.Contains(name.Name) && ReturnsGame(name.ReturnType))
                 {
-                    // Reject explicit solo and custom positional calls for now.
-                    if(c.ArgumentList.Arguments.Any(a=>a.NameColon?.Name.Identifier.ValueText=="solo" && a.Expression.ToString()!="false")){failed=true;break;}
-                    var op=CompilerFacts.Operation(model,c) as Microsoft.CodeAnalysis.Operations.IInvocationOperation;
-                    if(op==null || op.Arguments.Any(a=>a.Parameter?.Name=="solo" && (!a.Value.ConstantValue.HasValue || a.Value.ConstantValue.Value is not false))){failed=true;break;}
+                    if(!FixedSoloMode(model,c)){failed=true;break;}
                     ISymbol? decl=null;
                     if(c.Parent is EqualsValueClauseSyntax init && init.Parent is VariableDeclaratorSyntax varDecl)
                         decl=model.GetDeclaredSymbol(varDecl);

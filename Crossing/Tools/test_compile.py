@@ -223,6 +223,53 @@ class Catalogue(unittest.TestCase):
                     *('-r:'+str(p) for p in runtime.glob('*.dll'))]
         return paths, env, compiler
 
+    def test_preparation_discovery_admits_literal_solo_only(self):
+        paths, env, _ = self.managed_compiler()
+        env.update(DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_GENERATE_ASPNET_CERTIFICATE="false")
+        project = preflight.PROJECT / "Tools/PreparationDiscovery/Discovery.csproj"
+        output = self.project / "discovery"
+        preflight.run([paths["dotnet"], "build", project, "-c", "Release", "--nologo",
+                       "--disable-build-servers", "--source", self.project,
+                       "--artifacts-path", self.project / "artifacts", "--output", output],
+                      self.project, self.project / "discovery-build.log", env)
+        overlay = self.project / "overlay"
+        tests = overlay / "Crossing/Tests"
+        tests.mkdir(parents=True)
+        # Preserve the CounterVolley opening shape after the live case moves to a fixture.
+        (tests / "DiscoverySoloModes.cs").write_text("""namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        private static void DiscoveryLiteralSolo()
+        {
+            var (game, span) = DeployedFieldDeck("Solo discovery control",
+                new[] { (Hull.Patrol, -4500, 0), (Hull.Heavy, 4000, 0) }, solo:true);
+            Require(game.Solo && span >= 0, "Literal Solo control");
+        }
+
+        private static void DiscoveryDynamicSolo(bool solo)
+        {
+            var (game, span) = DeployedFieldDeck("Solo discovery control",
+                new[] { (Hull.Patrol, -4500, 0), (Hull.Heavy, 4000, 0) }, solo:solo);
+            Require(game.Solo == solo && span >= 0, "Dynamic Solo control");
+        }
+    }
+}
+""")
+        facts = self.project / "discovery.json"
+        preflight.run([paths["dotnet"], output / "Discovery.dll", preflight.PROJECT.parent, overlay],
+                      self.project, facts, env)
+        result = json.loads(facts.read_bytes())
+        self.assertEqual(result["compilerErrors"], 0)
+        for group, factory in (("candidates", "openingFactory"), ("earlyFrontiers", "factory")):
+            rows = result[group]
+            positive, = [row for row in rows if row["method"] == "DiscoveryLiteralSolo"
+                         and row["path"] == "Crossing/Tests/DiscoverySoloModes.cs"]
+            self.assertEqual(positive[factory], "DeployedFieldDeck")
+            self.assertFalse(any(row["method"] == "DiscoveryDynamicSolo" for row in rows))
+        negative, = [row for row in result["methods"] if row["name"] == "DiscoveryDynamicSolo"]
+        self.assertEqual([call["name"] for call in negative["openingCalls"]], ["DeployedFieldDeck"])
+
     def test_native_source_contract(self):
         # Discovery feeds pointer, release and smoke. A partial source copy,
         # a renamed critical declaration and an unparsed import must fail
