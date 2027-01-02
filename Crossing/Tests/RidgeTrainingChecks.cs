@@ -19,11 +19,28 @@ namespace Crossing
     {
         private static void TrainingChecks()
         {
-            var setup = Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
-                (GridField("startingGuards"), 1), (GridField("deployTicks"), 3), (GridField("fog"), 0));
             foreach (int seat in new[] { 0, 1 })
+                TrainingChecksArm(seat);
+            Console.WriteLine("PASS both banks: private refit donor, one cancellation, blocked return and same veteran on release");
+            UnattendedMuster();
+            foreach(int seat in new[]{0,1})
+                ConstructionMusterArm(seat);
+            Console.WriteLine("PASS blocked automatic post, paid hold and actual guard departure on both banks");
+        }
+
+        internal sealed record TrainingChecksArmOutputs();
+
+        private static void TrainingChecksArm(int seat)
+        {
+            string __preparedRecipe=seat switch
             {
-                var d = DeployedMatch(setup);
+                0 => "training-checks-arm-0",
+                1 => "training-checks-arm-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<TrainingChecksArmOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var setup=d.Config;
                 int works = Own(d, seat, Hull.Base).Id;
                 int guard = Own(d, seat, Hull.Patrol).Id;
                 d.StrikeSite(Own(d, seat, Hull.Worker).Id);
@@ -67,19 +84,22 @@ namespace Crossing
                     d.View(seat).Stock == 0 && d.View(seat).Rare == setup.StartRare &&
                     d.View(seat).Units.Where(c => c.Seat == seat && c.Kind == Hull.Worker)
                         .All(c => plugs.Contains(c.Id)), "Reopened exit replaced the donor or paid twice");
-            }
-            Console.WriteLine("PASS both banks: private refit donor, one cancellation, blocked return and same veteran on release");
-            UnattendedMuster();
-            ConstructionMuster();
         }
 
         // An authorized order can overlap a future site. Automatic parking
         // and AI guard duty must then leave room for the paid foundation.
-        private static void ConstructionMuster()
+        internal sealed record ConstructionMusterArmOutputs();
+
+        private static void ConstructionMusterArm(int seat)
         {
-            foreach(int seat in new[]{0,1})
+            string __preparedRecipe=seat switch
             {
-                var game=DeployedMatch();
+                0 => "construction-muster-arm-0",
+                1 => "construction-muster-arm-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (game,values)=Scenario.Situation.LoadTimeline<ConstructionMusterArmOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
                 var first=game.View(seat);
                 var crew=Own(game,seat,Hull.Worker);
                 var guard=Own(game,seat,Hull.Patrol);
@@ -117,16 +137,17 @@ namespace Crossing
                         At(c,point) && c.BuildTicks==0),"Paid tower never opened after the guard moved");
                 Require(!Actor(game,seat,crew.Id).Placement && Actor(game,seat,crew.Id).PaidAlloy==0,
                     "Completed work retained the private claim");
-            }
-            Console.WriteLine("PASS blocked automatic post, paid hold and actual guard departure on both banks");
         }
 
         // On the occupied east frontage the first unissued worker used
         // to stand in the doorway. Twelve such releases blocked order 29.
+        internal sealed record UnattendedMusterOutputs();
+
         private static void UnattendedMuster()
         {
+            var (d,values)=Scenario.Situation.LoadTimeline<UnattendedMusterOutputs>("unattended-muster");
+            using var __assertions=Scenario.Situation.PreparationAssertions("unattended-muster");
             const int seat=1, recruits=29;
-            var d=DeployedMatch(CapacityRules(("startAlloy",2000),("capacity",50)));
             var opening=d.View(seat);
             var post=Own(d,seat,Hull.Base);
             var site=new RidgeSite(post);

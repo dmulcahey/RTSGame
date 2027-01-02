@@ -784,6 +784,16 @@ namespace Crossing
                     "After original common opening factory; before next original test operation", assertionTrace:true));
                 recipes.Add("detector-service-arm-1", DefineTimeline<global::Crossing.DuelChecks.DetectorServiceArmOutputs>("detector-service-arm-1",
                     "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("training-checks-arm-0", DefineTimeline<global::Crossing.DuelChecks.TrainingChecksArmOutputs>("training-checks-arm-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("training-checks-arm-1", DefineTimeline<global::Crossing.DuelChecks.TrainingChecksArmOutputs>("training-checks-arm-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("unattended-muster", DefineTimeline<global::Crossing.DuelChecks.UnattendedMusterOutputs>("unattended-muster",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("construction-muster-arm-0", DefineTimeline<global::Crossing.DuelChecks.ConstructionMusterArmOutputs>("construction-muster-arm-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("construction-muster-arm-1", DefineTimeline<global::Crossing.DuelChecks.ConstructionMusterArmOutputs>("construction-muster-arm-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
                 return recipes;
             }
 

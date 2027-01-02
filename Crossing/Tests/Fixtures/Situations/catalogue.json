@@ -123,6 +123,13 @@
     "DUEL_MANAGED.RidgeProduction": [
       "ridge-production"
     ],
+    "DUEL_MANAGED.TrainingChecks": [
+      "training-checks-arm-0",
+      "training-checks-arm-1",
+      "unattended-muster",
+      "construction-muster-arm-0",
+      "construction-muster-arm-1"
+    ],
     "DUE_WORK.FieldSelection": [
       "due-idle-roster"
     ],
@@ -419,7 +426,12 @@
       "service-again-0",
       "service-again-1",
       "detector-service-arm-0",
-      "detector-service-arm-1"
+      "detector-service-arm-1",
+      "training-checks-arm-0",
+      "training-checks-arm-1",
+      "unattended-muster",
+      "construction-muster-arm-0",
+      "construction-muster-arm-1"
     ],
     "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -557,6 +569,13 @@
     ],
     "RIDGE_MANAGED.DuelChecks.StandingInteractions.Original.f258310d89ababa6c757": [
       "service-again-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.TrainingChecks": [
+      "training-checks-arm-0",
+      "training-checks-arm-1",
+      "unattended-muster",
+      "construction-muster-arm-0",
+      "construction-muster-arm-1"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
@@ -1019,6 +1038,13 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.Original.f258310d89ababa6c757": [
       "service-again-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.TrainingChecks": [
+      "training-checks-arm-0",
+      "training-checks-arm-1",
+      "unattended-muster",
+      "construction-muster-arm-0",
+      "construction-muster-arm-1"
     ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"

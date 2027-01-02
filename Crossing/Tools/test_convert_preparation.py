@@ -518,6 +518,188 @@ class CompilerPartitionCases(unittest.TestCase):
             with self.subTest(label), self.assertRaises(ValueError):
                 derive(*rows)
 
+    def test_aggregate_case_binds_its_complete_looped_call(self):
+        from scenario import grouped_probes as partition
+        project = Path(convert_preparation.__file__).resolve().parent.parent
+        inventory = json.loads((project/"Tools/checkout_inventory.json").read_text())
+        # A synthetic leaf called by a real undivided aggregate that two roots run.
+        key = "RIDGE_SCENARIOS.DuelChecks.DetectorService"
+        leaf = self.candidate("Arm", (("int", "seat"), ("bool", "fog")))
+        call = {**leaf["callers"][0], "owner":"DetectorService", "ownerSha256":"a"*64, "anchor":"Arm(seat,fog)",
+                # The compiler's for text stops at the nested foreach's array brace.
+                "forLoops":["for (int seat=0;seat<2;seat++)\n            foreach (bool fog in new[]"],
+                "loops":[{"variable":"fog","domain":"new[]{false,true}"}]}
+        owner = {"name":"DetectorService", "declaringType":"Crossing.DuelChecks", "path":leaf["path"],
+                 "parameters":[], "anchorSha256":"a"*64}
+        variants = [{"selector":key,"recipe":f"arm-{seat}-{fog}","args":[seat,fog]}
+                    for seat in ("0","1") for fog in ("false","true")]
+        names = tuple(v["recipe"] for v in variants)
+
+        def derive(chosen=variants, call=call, callers=None, methods=(owner,), rows=inventory, captured=names, **request):
+            facts = {"schema":1,"compilerErrors":0,"methods":list(methods),
+                     "candidates":[{**leaf,"callers":[call] if callers is None else callers}]}
+            plan, = convert_preparation.compiler_plans(
+                facts, rows, [{"method":"DuelChecks.Arm","boundary":"After the opening","variants":chosen,**request}],
+                partition, lambda keys: {k: captured for k in keys})
+            return plan
+
+        plan = derive()
+        self.assertIs(plan["completeVariants"], True)
+        self.assertEqual(plan["callerAnchors"], ["Arm(seat,fog)"])
+        for variant in plan["variants"]:
+            self.assertEqual(set(variant["cases"]), {
+                key, "RIDGE_MANAGED.DuelChecks.DetectorService", "RIDGE_FOCUS.DuelChecks.RidgeFocus",
+                "TACTICS.DuelChecks.DetectorService", "DUEL_MANAGED.DetectorService"})
+        caller = "        private static void DetectorService()\n        {\n            " + call["forLoops"][0] + \
+            "{false,true})\n                Arm(seat,fog);\n        }\n\n"
+        suffix = "            Require(actor>0 && fog);\n        }\n"
+        source, registry, catalogue = compiler_timeline(
+            caller + leaf["prefix"] + suffix, "                return recipes;\n", {"version":1,"cases":{}}, plan)
+        self.assertEqual(catalogue["cases"][key], list(names))
+        # Retirement needs the exact set of recipes that the one case captured.
+        retiring = derive(retire=True, captured=names[::-1])
+        retired, changed, _ = compiler_timeline(source, registry, catalogue, retiring, retire=True)
+        self.assertTrue(retired.startswith(caller) and retired.endswith(suffix))
+        self.assertNotIn("AuthorArm", retired + changed)
+        for captured in (names[:-1], (*names, "other"), (*names[:-1], "other"), ()):
+            with self.subTest(captured=captured), self.assertRaisesRegex(ValueError, "captured recipe"):
+                derive(retire=True, captured=captured)
+
+        # Arguments, never request order, choose each independent arm's recipe.
+        arms = lambda plan: {tuple(v["args"]): v["recipe"] for v in plan["variants"]}
+        self.assertEqual(arms(derive(variants[::-1])), arms(plan))
+        # A dimension beyond three digits is complete when every value is requested.
+        many = [{"selector":key,"recipe":f"arm-{n}-{fog}","args":[str(n),fog]} for n in range(1001) for fog in ("false","true")]
+        bound = lambda text: {**call,"forLoops":[call["forLoops"][0].replace("seat<2", "seat<" + text)]}
+        self.assertEqual(len(derive(many, bound("1001"))["variants"]), 2002)
+
+        seat, fog = call["arguments"]
+        nested = lambda text: {**call,"forLoops":["for (int seat=0;seat<2;seat++)\n            " + text]}
+        for label, change in {
+                "huge bound": dict(call=bound("1000000000")),
+                "unconvertible bound": dict(call=bound("9" * 5000)),
+                "product beyond variants": dict(call=bound("4")),
+                "equal cardinality, other members": dict(call={**bound("4"),"loops":[{"variable":"fog","domain":"new[]{false}"}]}),
+                "short arguments": dict(chosen=[*variants[:-1], {**variants[-1],"args":["1"]}]),
+                "control after foreach": dict(call=nested("foreach (bool fog in Modes()) if(fog) ")),
+                "second nested foreach": dict(call=nested("foreach (bool fog in Modes()) foreach (int n in new[]")),
+                "unreported foreach": dict(call=nested("foreach (bool other in new[]")),
+                "named arguments": dict(call={**call,"anchor":"Arm(fog:seat,seat:fog)"})}.items():
+            with self.subTest(label), patch.object(convert_preparation, "product", side_effect=AssertionError), \
+                    self.assertRaisesRegex(ValueError, "aggregate loops|argument domain"):
+                derive(**change)
+
+        due =inventory["reviewedGameplayDue"]
+        divided = {**inventory, "reviewedGameplayDue":{**due, "childSelectors":[
+            *due["childSelectors"], ["case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus", "DetectorService/seat-0", key + ".0"]]}}
+        second = {**inventory, "managedProbeChildren":{**inventory["managedProbeChildren"],
+                                                      "DuelChecks.Elsewhere":["DuelChecks.DetectorService"]}}
+        rekey = lambda value: [{**v,"selector":value} for v in variants]
+        for label, change in {
+                "missing variant": dict(chosen=variants[:-1]),
+                "missing seat": dict(chosen=variants[:2]),
+                "repeated variant": dict(chosen=[*variants[:-1], variants[0]]),
+                "extra seat": dict(chosen=[*variants, {"selector":key,"recipe":"arm-2","args":["2","false"]}]),
+                "mixed selectors": dict(chosen=[*variants[:-1], {**variants[-1],"selector":key.replace("SCENARIOS","MANAGED")}]),
+                "other aggregate": dict(chosen=rekey("RIDGE_SCENARIOS.DuelChecks.MixedPassage")),
+                # Selecting the owner's own suite would omit the focus parent's cases.
+                "ungrouped owner": dict(chosen=rekey("TACTICS.DuelChecks.DetectorService")),
+                "unknown provider": dict(chosen=rekey("UNKNOWN.DuelChecks.DetectorService")),
+                "no caller": dict(callers=[]),
+                "second caller": dict(callers=[call, call]),
+                "missing method facts": dict(methods=()),
+                "changed owner body": dict(methods=({**owner,"anchorSha256":"b"*64},)),
+                "parameterized owner": dict(methods=({**owner,"parameters":[{"name":"n","type":"int"}]},)),
+                "overloaded owner": dict(methods=(owner, owner)),
+                "other owner": dict(call={**call,"owner":"Elsewhere"}),
+                "constant argument": dict(call={**call,"arguments":[seat,{"expression":"true","constant":True}]}),
+                "swapped arguments": dict(call={**call,"arguments":[fog,seat]}),
+                "repeated argument": dict(call={**call,"arguments":[seat,seat]}),
+                "computed domain": dict(call={**call,"loops":[{"variable":"fog","domain":"Modes()"}]}),
+                "repeated domain value": dict(call={**call,"loops":[{"variable":"fog","domain":"new[]{false,true,true}"}]}),
+                "unused outer loop": dict(call={**call,"loops":[*call["loops"],{"variable":"n","domain":"new[]{0,1}"}]}),
+                "changed bound": dict(call={**call,"forLoops":["for (int seat=0;seat<=1;seat++)\n            "]}),
+                "wider bound": dict(call={**call,"forLoops":["for (int seat=0;seat<3;seat++)\n            "]}),
+                "unproved nested text": dict(call={**call,"forLoops":["for (int seat=0;seat<2;seat++)\n if(seat==0) "]}),
+                "divided case": dict(rows=divided),
+                "second parent": dict(rows=second)}.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                derive(**change)
+
+    def test_aggregate_case_shares_one_selector_across_its_methods(self):
+        from scenario import grouped_probes as partition
+        project = Path(convert_preparation.__file__).resolve().parent.parent
+        inventory = json.loads((project/"Tools/checkout_inventory.json").read_text())
+        key = "RIDGE_SCENARIOS.DuelChecks.TrainingChecks"
+        parent = ("        private static void TrainingChecks()\n        {\n            foreach (int seat in new[]{0,1})\n"
+                  "                Arm(seat);\n            Alone();\n            foreach (int seat in new[]{0,1})\n"
+                  "                Last(seat);\n        }\n\n")
+        suffix = "            Require(actor>0);\n        }\n\n"
+        owner = {"name":"TrainingChecks", "declaringType":"Crossing.DuelChecks", "path":"Crossing/Tests/Cases.cs",
+                 "parameters":[], "anchorSha256":"a"*64}
+
+        def leaf(method, parameters):
+            row = self.candidate(method, parameters)
+            looped = [{"variable":"seat","domain":"new[]{0,1}"}] if parameters else []
+            return {**row, "callers":[{**row["callers"][0], "owner":"TrainingChecks", "ownerSha256":"a"*64,
+                                       "anchor":f"{method}({'seat' if parameters else ''})", "forLoops":[], "loops":looped}]}
+
+        def request(method, *args):
+            return {"method":"DuelChecks."+method, "boundary":"After the opening", "variants":[
+                {"selector":key, "recipe":"-".join([method.lower(), *a]), "args":list(a)} for a in args]}
+
+        arm, alone, last = leaf("Arm", (("int","seat"),)), leaf("Alone", ()), leaf("Last", (("int","seat"),))
+        requests = [request("Arm", ("0",), ("1",)), request("Alone", ()), request("Last", ("0",), ("1",))]
+        names = ("arm-0", "arm-1", "alone", "last-0", "last-1")
+
+        def derive(rows=(arm, alone, last), chosen=requests, captured=names, retire=False):
+            facts = {"schema":1, "compilerErrors":0, "methods":[owner], "candidates":list(rows)}
+            return convert_preparation.compiler_plans(
+                facts, inventory, [{**r, "retire":True} for r in chosen] if retire else chosen, partition,
+                lambda keys: {k: captured for k in keys})
+
+        original = parent + "".join(row["prefix"] + suffix for row in (arm, alone, last))
+        source, registry, catalogue = original, "                return recipes;\n", {"version":1,"cases":{}}
+        for plan in derive():
+            self.assertIs(plan["completeVariants"], True)
+            source, registry, catalogue = compiler_timeline(source, registry, catalogue, plan)
+        # Every owner of the one parent binds every preparation, in request order.
+        self.assertEqual(catalogue["cases"], {case: list(names) for case in (
+            key, "RIDGE_MANAGED.DuelChecks.TrainingChecks", "RIDGE_FOCUS.DuelChecks.RidgeFocus",
+            "DUEL_MANAGED.TrainingChecks")})
+        for plan in derive(retire=True, captured=names[::-1]):
+            source, registry, catalogue = compiler_timeline(source, registry, catalogue, plan, retire=True)
+        self.assertTrue(source.startswith(parent))
+        self.assertEqual(source.count(suffix), 3)
+        for method in ("Arm", "Alone", "Last"):
+            self.assertNotIn("Author" + method, source + registry)
+        # Any one method's own recipes never stand for the whole case.
+        for captured in (names[:2], names[:-1], (*names, "other"), ("alone",), ()):
+            with self.subTest(captured=captured), self.assertRaisesRegex(ValueError, "captured recipe"):
+                derive(retire=True, captured=captured)
+        with self.subTest("omitted sibling"), self.assertRaisesRegex(ValueError, "captured recipe"):
+            derive(chosen=requests[::2], retire=True)
+
+        call, = alone["callers"]
+        direct = lambda **change: dict(rows=(arm, {**alone, "callers":[{**call, **change}]}, last))
+        twice = {**requests[1], "variants":requests[1]["variants"] * 2}
+        mixed = {**requests[0], "variants":[requests[0]["variants"][0], {
+            **requests[0]["variants"][1], "selector":key.replace("SCENARIOS", "MANAGED")}]}
+        for label, change in {
+                "direct call alone": dict(chosen=requests[1:2]),
+                "direct call in a loop": direct(loops=[{"variable":"seat","domain":"new[]{0,1}"}]),
+                "direct call in a for loop": direct(forLoops=["for (int n=0;n<1;n++)\n            "]),
+                "other owner": direct(owner="Elsewhere"),
+                "changed owner": direct(ownerSha256="b"*64),
+                "second call": dict(rows=(arm, {**alone, "callers":[call, call]}, last)),
+                "no call": dict(rows=(arm, {**alone, "callers":[]}, last)),
+                "repeated direct variant": dict(chosen=[requests[0], twice, requests[2]]),
+                "arguments for a direct call": dict(chosen=[requests[0], request("Alone", ("0",)), requests[2]]),
+                "split loop": dict(chosen=[request("Arm", ("0",)), request("Arm", ("1",)), *requests[1:]]),
+                "mixed selectors": dict(chosen=[mixed, *requests[1:]])}.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                derive(**change)
+
     def test_partition_negatives(self):
         for root in (self.NESTED, self.WHOLE):
             inventory, keys = self.layout(root)

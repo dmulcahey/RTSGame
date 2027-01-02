@@ -8,6 +8,7 @@ import difflib
 import hashlib
 from itertools import product
 import json
+from math import prod
 from pathlib import Path
 import re
 
@@ -242,7 +243,8 @@ def valid_request(request):
                     and text(v["selector"]) and text(v["recipe"])
                     and isinstance(v["args"], list) and all(isinstance(arg, str) for arg in v["args"])
                     for v in request["variants"])
-            and len({v["selector"] for v in request["variants"]}) == len(request["variants"]))
+            # One selector per variant, or one aggregate case that runs them all.
+            and len({v["selector"] for v in request["variants"]}) in (1, len(request["variants"])))
 
 
 def captured_recipes(original, selectors):
@@ -300,14 +302,30 @@ def partition_segments(row, selector, inventory):
     return (root, parent), segments[len(scope) + 1:]
 
 
-def owning_cases(inventory, selector, grouped):
+def aggregate_root(inventory, selector, grouped):
+    """The canonical root of one undivided case in a grouped probe.
+
+    Its frozen per-variant predicates stay unbound: this names the whole case,
+    and is refused once any reviewed selector binds or divides that case."""
+    provider, _, leaf = selector.partition(".")
+    parents = [owner for owner, children in inventory["managedProbeChildren"].items() if leaf in children]
+    roots = [reference or key for key, route, owner, _, _, reference in inventory["managedRoutes"]
+             if route == provider and [owner] == parents and owner in grouped(provider)]
+    if len(roots) != 1 or any((key + ".").startswith(selector + ".")
+                              for _, _, key in inventory["reviewedGameplayDue"]["childSelectors"]):
+        raise ValueError(f"Expected one undivided aggregate case: {selector}")
+    return roots[0]
+
+
+def owning_cases(inventory, selector, grouped, aggregate=False):
     """Bind the original predicate and every admitted case that runs its body."""
-    reviewed = [(root, name) for root, name, key in inventory["reviewedGameplayDue"]["childSelectors"]
-                if key == selector]
+    leaf = selector.partition(".")[2]
+    reviewed = ([(aggregate_root(inventory, selector, grouped), leaf)] if aggregate else
+                [(root, name) for root, name, key in inventory["reviewedGameplayDue"]["childSelectors"]
+                 if key == selector])
     if len(reviewed) != 1:
         raise ValueError(f"Expected one reviewed predicate: {selector}")
     root, predicate = reviewed[0]
-    leaf = selector.partition(".")[2]
     partition = compiler_partition(inventory, selector)
     partitioned = partition is not None and partition[0] == root
     cases = []
@@ -395,6 +413,62 @@ def variant_domain(row, variants, inventory):
     return [call["anchor"]], bound[0] is not None
 
 
+def aggregate_domain(row, variants, facts):
+    """Every argument of the one call an aggregate case makes to this method.
+
+    The compiler must place that call in the selected parameterless method,
+    with one finite literal loop for each argument and no other loop. A
+    parameterless method is one direct call outside any loop."""
+    method, selector = row["method"], variants[0]["selector"]
+    if not row["parameters"] and len(variants) != 1:
+        raise ValueError(f"Repeated selector for parameterless {method}")
+    owners = [m for m in facts.get("methods", ())
+              if f"{m['declaringType']}.{m['name']}" == "Crossing." + selector.partition(".")[2]]
+    if len(row["callers"]) != 1 or len(owners) != 1:
+        raise ValueError(f"Expected one aggregate call site for {method}")
+    call, owner = row["callers"][0], owners[0]
+    if (owner["parameters"] or not owner["path"] == call["path"] == row["path"] or
+            owner["declaringType"] != row["declaringType"] or
+            call["owner"] != owner["name"] or call["ownerSha256"] != owner["anchorSha256"]):
+        raise ValueError(f"Selector does not run {method}")
+    limit, loops = len(variants), []
+    for loop in call["loops"]:
+        values = re.fullmatch(r"new\s*\[\]\s*\{([^{}]*)\}", loop["domain"])
+        loops.append((loop["variable"], [v.strip() for v in values[1].split(",")] if values else []))
+    for text in call["forLoops"]:
+        # Roslyn's text stops at the first brace. That may be the literal array
+        # of a directly nested foreach, which must be one reported above.
+        loop = re.fullmatch(r"\s*for\s*\(\s*int\s+(\w+)\s*=\s*0\s*;\s*\1\s*<\s*([1-9][0-9]*)\s*;\s*\1\s*\+\+\s*\)"
+                            r"\s*(?:foreach\s*\(\s*\w+\s+(\w+)\s+in\s+new\s*\[\]\s*)?", text)
+        # No dimension can exceed the variants. Compare digits before converting.
+        if (not loop or loop[3] and loop[3] not in {l["variable"] for l in call["loops"]} or
+                len(loop[2]) > len(str(limit)) or int(loop[2]) > limit):
+            raise ValueError(f"Unsupported aggregate loops for {method}")
+        loops.append((loop[1], [str(n) for n in range(int(loop[2]))]))
+    domains = dict(loops)
+    names = [argument["expression"] for argument in call["arguments"]]
+    types = [p["type"] for p in row["parameters"]]
+    # The facts list arguments in call order without their names, so only an
+    # exact positional call proves which parameter, and so which recipe, each sets.
+    if (len(names) != len(types) or len(loops) != len(names) or
+            len(domains) != len(loops) or set(names) != set(domains) or
+            re.sub(r"\s+", "", call["anchor"]) != f"{method}({','.join(names)})"):
+        raise ValueError(f"Unsupported aggregate loops for {method}")
+    columns = [domains[name] for name in names]
+    if any(t not in ARGUMENT or len(set(column)) != len(column) or not all(ARGUMENT[t].fullmatch(v) for v in column)
+           for t, column in zip(types, columns)):
+        raise ValueError(f"Unsupported aggregate loops for {method}")
+    # Distinct members filling the exact cardinality are the whole domain,
+    # so the product itself is never expanded.
+    args = [tuple(v["args"]) for v in variants]
+    if (len(set(args)) != limit or prod(len(column) for column in columns) != limit or
+            any(len(a) != len(columns) or any(v not in column for v, column in zip(a, columns)) for a in args)):
+        raise ValueError(f"Incomplete argument domain for {method}")
+    # A parameterless call's text also matches its own declaration, so its
+    # unique header is the anchor, as it is for a single case.
+    return [call["anchor"] if types else row["header"]], True
+
+
 def compiler_candidate(facts, method):
     """The one declaration's cut: its only frontier, or its opening factory.
 
@@ -421,33 +495,41 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
     typed locals, predicates and owning cases come from their authorities.
     A retirement candidate needs the recipes each selector actually captured.
     A parameterized method keeps its author for any unlisted arguments.
+    Requests that share a selector are the methods of one aggregate case.
     """
     from preparation_source import require_compiler_facts
     require_compiler_facts(facts)
     if not isinstance(requests, list) or not requests:
         raise ValueError("Expected nonempty conversion requests")
+    if not all(valid_request(request) for request in requests):
+        raise ValueError("Invalid conversion request field")
+    runs = {}
+    for variant in (v for request in requests for v in request["variants"]):
+        runs.setdefault(variant["selector"], []).append(variant["recipe"])
     plans = []
     for request in requests:
-        if not valid_request(request):
-            raise ValueError("Invalid conversion request field")
         method = request["method"]
         row = compiler_candidate(facts, method)
         if row["invalid"] or row["inherited"] or row["qualification"] != "typed-liveout-candidate":
             raise ValueError(f"Unsupported compiler candidate for {method}")
-        anchors, complete = variant_domain(row, request["variants"], inventory)
+        selectors = list(dict.fromkeys(v["selector"] for v in request["variants"]))
+        aggregate = any(len(runs[key]) > 1 for key in selectors)
+        if aggregate and len(selectors) != 1:
+            raise ValueError(f"Mixed aggregate selectors for {method}")
+        anchors, complete = (aggregate_domain(row, request["variants"], facts) if aggregate else
+                             variant_domain(row, request["variants"], inventory))
         variants = []
         for variant in request["variants"]:
-            root, predicate, cases = owning_cases(inventory, variant["selector"], grouped)
-            # variant_domain has already bound a partitioned leaf to this method.
-            if not row["parameters"] and predicate != method and partition_segments(
+            root, predicate, cases = owning_cases(inventory, variant["selector"], grouped, aggregate)
+            # The domain check has already bound an aggregate or a partitioned leaf to this method.
+            if not aggregate and not row["parameters"] and predicate != method and partition_segments(
                     row, variant["selector"], inventory) is None:
                 raise ValueError(f"Selector does not run {method}")
             variants.append({"args": variant["args"], "recipe": variant["recipe"], "cases": cases,
                              "originalRoot": root, "originalPredicate": predicate})
         if request.get("retire", False):
-            selectors = [v["selector"] for v in request["variants"]]
             recipes = captured(selectors) if captured else {}
-            if any(recipes.get(v["selector"]) != (v["recipe"],) for v in request["variants"]):
+            if any(sorted(recipes.get(key, ())) != sorted(runs[key]) for key in selectors):
                 raise ValueError(f"Retirement candidate needs each selector's captured recipe: {method}")
         path = Path(row["path"])
         if path.parent != Path("Crossing/Tests"):
