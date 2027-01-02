@@ -595,7 +595,8 @@ internal static partial class NetworkChecks
             orders[seat].Enqueue(order);
         }
         var previous=new DuelView?[orders.Length];
-        DuelView View(int seat)=>previous[seat]=RoundTrip(d.View(seat),previous:previous[seat]);
+        DuelView View(int seat)=>previous[seat]=RoundTrip(d.View(seat),previous:previous[seat],
+            preparedSurvey:map.Survey);
         void WaitFor(Func<bool> test,string why,int walkTicks)
         {
             int limit=600+walkTicks;
