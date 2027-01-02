@@ -16,6 +16,14 @@ namespace Crossing
     public sealed partial class RecordedMatch
     {
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+        public static RecordedMatch ReadPressure(byte[] bytes,bool staged)
+        {
+            var pressure=staged ? Read(bytes) : Decode(bytes);
+            MatchStream.Check(pressure.Staged==staged,"Field pressure recording origin differs from request.");
+            pressure.Verify();
+            return pressure;
+        }
+
         // Both archives have passed Verify. Continue retains the whole journal,
         // including the last mark and any commands at the restore tick. Compare
         // it in place rather than replaying or recompressing another window.
@@ -61,11 +69,11 @@ namespace Crossing
         // it: no Watch audience, a West player commit, then the computer seat
         // thinks before the first step. The control is checked before return,
         // so a mismatch is declined before the caller stores anything.
-        public RecordedMatch PressureControl(RidgeMap survey,Side west,RidgeConfig rules,int starts)
+        public RecordedMatch PressureControl(RidgeMap survey,Side west,RidgeConfig rules,int starts, bool staged=false)
         {
-            if (Staged || Marks[0].Tick!=0 || Marks[0].Applied!=0 || Seed is not int seed ||
+            if (Staged!=staged || Marks[0].Tick!=0 || Marks[0].Applied!=0 || Seed is not int seed ||
                 survey.SourceSeed!=seed || !ReferenceEquals(survey.Scale,Scale))
-                throw new InvalidDataException("Field pressure needs an unstaged recording from tick 0 on its seeded survey.");
+                throw new InvalidDataException("Field pressure needs the requested recording origin from tick 0 on its seeded survey.");
             var roster=RidgeRoster.Pair(west,RidgeSeats.OtherFaction(west),true);
             var identity=default(Duel.CheckpointIdentity);
             Marks[0].Inspect(Scale,rules,ref identity);
@@ -84,19 +92,26 @@ namespace Crossing
                 solo.Step();
                 control=host.Capture();
             }
-            RequirePressureControl(control);
+            RequirePressureControl(control,staged);
             return control;
         }
 
         // The control must be exactly this recording's host opening: the same
         // initial state, the West player and East controller commits at tick 0,
         // and the same state at the tick 1 cursor after both commits.
-        internal void RequirePressureControl(RecordedMatch control)
+        internal void RequirePressureControl(RecordedMatch control, bool staged=false)
         {
+            // A preparation can only follow the two real opening commits. It
+            // cannot replace an opening, supply a shot or include player orders.
+            if (Staged!=staged || StagedAtStart || staged && (EndTick!=2 || InputCount<4 ||
+                Inputs[2].Tick!=1 || Inputs[2].Origin!=InputOrigin.Fixture ||
+                Inputs[InputCount-1] is not {Tick:1,Seat:1,Origin:InputOrigin.Decision,Accepted:true} ||
+                Inputs.Skip(3).Take(InputCount-4).Any(input=>input is not {Tick:1,Seat:1,Origin:InputOrigin.Controller})))
+                throw new InvalidDataException("Wrong field pressure preparation or opening cursor.");
             var first=control.Marks[0];
             var recorded=Marks[0];
             var end=control.Marks[control.Marks.Length-1];
-            if (Seed==null || control.Seed!=Seed || control.Staged || Staged || !ReferenceEquals(control.Scale,Scale) ||
+            if (Seed==null || control.Seed!=Seed || control.Staged || !ReferenceEquals(control.Scale,Scale) ||
                 control.SnapshotEvery!=SnapshotEvery || control.FingerprintEvery!=FingerprintEvery ||
                 first.Tick!=0 || first.Applied!=0 || recorded.Tick!=0 || recorded.Applied!=0)
                 throw new InvalidDataException("Field pressure must compare seeded played openings from tick 0.");

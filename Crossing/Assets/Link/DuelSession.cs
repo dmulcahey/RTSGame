@@ -177,7 +177,7 @@ namespace Crossing
                     {
                         using var writer = ServerProcess.RequestWriter(host.Input);
                         writer.Write(LibraryPipeVersion);
-                        writer.Write(library != null);
+                        writer.Write((byte)(library==null ? 0 : library.PressureFixture ? 2 : 1));
                         if (library != null)
                         {
                             writer.Write(library.Folder);

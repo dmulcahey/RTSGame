@@ -1480,7 +1480,7 @@ def check_history(readers, archive, values, reserve):
     # reader applies FileLimit. Preserve the full width of the outer extent.
     slot, chain = source('MatchLibrary'), source('MatchChain')
     summary = block(slot, r'privateMatchEntryReadHeader\([^{};]*\)', 'MatchLibrary summary')
-    header = block(slot, r'privatestaticbyte\[\]Header\([^{};]*\)', 'MatchLibrary header')
+    header = block(slot, r'private(?:static)?byte\[\]Header\([^{};]*\)', 'MatchLibrary header')
     demand(re.search(r'outlong\w+,outbyte\[\]\w+\)', slot)
            and re.search(r'\.Write\(\w+\.Length\);', header)
            and re.search(r'\.ReadInt64\(\);', summary), 'MatchLibrary long chain length')

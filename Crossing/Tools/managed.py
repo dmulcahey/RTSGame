@@ -102,21 +102,46 @@ def inputs(project, spec, profile, tools, env=None, artifacts=None, *, restore=F
     return source
 
 
-def host_properties(project):
+FIELD_FIXTURE = "CROSSING_FIELD_FIXTURE"
+
+
+def host_layout(project, *, field_pressure=False):
+    """Output folder, receipt, restore and evaluation paths. The staged
+    field-pressure diagnostic never shares a path with the player host."""
+    if type(field_pressure) is not bool:
+        raise ValueError("Expected an explicit host variant")
+    tools = project/"Builds/Tools"
+    if field_pressure:
+        return (project/"Builds/PressureHost", tools/"pressure-host.json",
+                tools/"pressure-host-restore", tools/"pressure-host-evaluation")
+    return project/"Builds/Host", tools/"native-host.json", tools/"host-restore", tools/"host-evaluation"
+
+
+def host_properties(project, *, field_pressure=False):
     # Use the same NuGet imports for fresh private intermediates and later
     # read-only verification. MSBuild appends the project filename directly.
-    extensions = project/"Builds/Tools/host-restore"
+    # The variant is always an explicit global property, which overrides any
+    # same-named environment variable.
+    extensions = host_layout(project, field_pressure=field_pressure)[2]
     if extensions.resolve() != extensions:
         raise ValueError("Expected local host restore inputs")
-    return ["-p:MSBuildProjectExtensionsPath=" + str(extensions) + os.sep, "-p:_IsPublishing=true"]
+    return ["-p:MSBuildProjectExtensionsPath=" + str(extensions) + os.sep, "-p:_IsPublishing=true",
+            "-p:CrossingFieldPressure=" + str(field_pressure).lower()]
 
 
-def host_inputs(project, *, restore=False, artifacts=None):
+def host_inputs(project, *, restore=False, artifacts=None, field_pressure=False):
     tools = toolchain.resolve("host", project)
     paths = tools["paths"]
-    artifacts = artifacts or project/"Builds/Tools/host-evaluation"
+    artifacts = artifacts or host_layout(project, field_pressure=field_pressure)[3]
     source = inputs(project, project/"Server/CrossingServer.csproj", "Release", tools,
-                    artifacts=artifacts, restore=restore, properties=host_properties(project))
+                    artifacts=artifacts, restore=restore,
+                    properties=host_properties(project, field_pressure=field_pressure))
+    # The evaluated compiler symbols must match the requested variant exactly.
+    symbols = {symbol.strip() for symbol in source["profile"]["DefineConstants"].split(";")}
+    if (FIELD_FIXTURE in symbols) != field_pressure:
+        raise ValueError(f"Evaluated host symbols do not match the requested variant (field_pressure={field_pressure})")
+    if field_pressure:
+        source["variant"] = "field-pressure-staged"
     target = Path(source["profile"]["TargetPath"])
     source["profile"]["TargetPath"] = str(target.relative_to(artifacts))
     source["versions"] = tools["versions"]
@@ -131,9 +156,9 @@ def host_inputs(project, *, restore=False, artifacts=None):
     return source, paths
 
 
-def host_matches(project, source):
-    binary = project/"Builds/Host/CrossingServer"
-    receipt = project/"Builds/Tools/native-host.json"
+def host_matches(project, source, *, field_pressure=False):
+    output, receipt, _, _ = host_layout(project, field_pressure=field_pressure)
+    binary = output/"CrossingServer"
     try:
         if (binary.resolve(strict=True) != binary or receipt.resolve(strict=True) != receipt
                 or not receipt.is_file()):
@@ -145,34 +170,36 @@ def host_matches(project, source):
         return False
 
 
-def require_host(project):
-    if not host_matches(project, host_inputs(project)[0]):
-        raise ValueError("Missing or stale native host. Run Tools/host.sh on these sources before native checks.")
+def require_host(project, *, field_pressure=False):
+    if not host_matches(project, host_inputs(project, field_pressure=field_pressure)[0],
+                        field_pressure=field_pressure):
+        option = " --field-pressure-staged" if field_pressure else ""
+        raise ValueError(f"Missing or stale native host. Run Tools/host.sh{option} on these sources before native checks.")
 
 
-def publish(project):
+def publish(project, *, field_pressure=False):
     """Publish a fresh native executable only when its actual inputs changed."""
     import tempfile
     import sys
     sys.path.insert(0, str(project.parent/"benchmark"))
     import isolation
     isolation.owned("managed")
-    source, paths = host_inputs(project)
-    if host_matches(project, source):
+    source, paths = host_inputs(project, field_pressure=field_pressure)
+    if host_matches(project, source, field_pressure=field_pressure):
         print("Native host unchanged")
         return
-    output = project/"Builds/Host"
-    cache = project/"Builds/Tools"
+    output, receipt, _, _ = host_layout(project, field_pressure=field_pressure)
+    cache = receipt.parent
     for folder in (output, cache):
         if folder.is_symlink() or not folder.resolve().is_relative_to(project):
             raise ValueError("Expected local host output directories")
         folder.mkdir(parents=True, exist_ok=True)
-    receipt = cache/"native-host.json"
     # Private intermediates keep old object files and stale archive links out
     # of a rebuild. Never publish an unverified or partially written helper.
     with tempfile.TemporaryDirectory(prefix=".publish-", dir=cache) as tmp:
         stage = Path(tmp)
-        source, paths = host_inputs(project, restore=True, artifacts=stage/"artifacts")
+        source, paths = host_inputs(project, restore=True, artifacts=stage/"artifacts",
+                                    field_pressure=field_pressure)
         libraries = stage/"lib"
         libraries.mkdir()
         for path, _ in source["native"].values():
@@ -183,14 +210,14 @@ def publish(project):
         command = [paths["dotnet"], "publish", "Server/CrossingServer.csproj", "-c", "Release",
                    "--artifacts-path", stage/"artifacts", "--output", stage/"published",
                    "--no-restore", "--disable-build-servers", "-p:NuGetAudit=false",
-                   "-p:UseSharedCompilation=false", *host_properties(project)]
+                   "-p:UseSharedCompilation=false", *host_properties(project, field_pressure=field_pressure)]
         isolation.command(command, env=env, cwd=project, check=True, timeout=900)
         binary = stage/"published/CrossingServer"
         toolchain.arm64(binary)
         links = toolchain.run("/usr/bin/otool", "-L", binary)
         if "/opt/homebrew" in links or not os.access(binary, os.X_OK):
             raise ValueError("Native host is not a standalone executable")
-        if host_inputs(project)[0] != source:
+        if host_inputs(project, field_pressure=field_pressure)[0] != source:
             raise ValueError("Host inputs changed during publish. Retry on a sealed source.")
         data = dict(source=source, binary=projections.digest(binary))
         (stage/"receipt.json").write_text(json.dumps(data, sort_keys=True))
@@ -210,11 +237,10 @@ def publish(project):
 if __name__ == "__main__":
     import sys
     try:
-        if sys.argv[1:] == ["verify-host"]:
-            require_host(toolchain.PROJECT)
-        elif sys.argv[1:] == ["publish-host"]:
-            publish(toolchain.PROJECT)
-        else:
-            sys.exit("Expected verify-host or publish-host")
+        action, *option = sys.argv[1:] or [""]
+        if action not in ("verify-host", "publish-host") or option not in ([], ["--field-pressure-staged"]):
+            sys.exit("Expected verify-host or publish-host, optionally with --field-pressure-staged")
+        staged = option == ["--field-pressure-staged"]
+        (require_host if action == "verify-host" else publish)(toolchain.PROJECT, field_pressure=staged)
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
         sys.exit(f"Native helper: {exc}")

@@ -809,6 +809,7 @@ namespace Crossing
             Require(mid.Input(0).Order.Action == Maneuver.Step &&
                 mid.FinalFingerprint == continued.Window(127, 127).FinalFingerprint, "Held step cut out of clip");
             PressureOpening();
+            PreparedPressure();
             var a = continued.Fork(122);
             try { a.Continue(saved); throw new Exception("Accepted an unrelated recording"); }
             catch (InvalidDataException) { }
@@ -942,6 +943,64 @@ namespace Crossing
             Require(clip.StartTick == 1, "Rebased pressure control");
             RejectRecording(() => clip.PressureControl(survey, Side.Custodians, rules, 0), "a rebased nonzero start");
             Console.WriteLine("PASS field pressure host control on realized deposits with seat, origin, deposit and cursor controls");
+        }
+
+        private static void PreparedPressure()
+        {
+            var (original, contact) = ScenarioCase.PressureInputs();
+            var played = RecordedMatch.ReadPressure(original, false);
+            var staged = RecordedMatch.ReadPressure(contact, true);
+            var rules = RidgeConfig.Standard;
+            var survey = RidgeMap.Generate(ScenarioRules.DefaultSeed, coverCount:rules.CoverCount);
+            var control = played.PressureControl(survey, Side.Custodians, rules, 0);
+            var paired = staged.PressureControl(survey, Side.Custodians, rules, 0, true);
+            Require(paired.Encode().AsSpan().SequenceEqual(control.Encode()), "Different field pressure opening bytes");
+            var calm = control.Fork(1).View(0);
+            var live = staged.Fork(2).View(0);
+            var crew = calm.Units.Where(u => u.Seat == 0 && u.Kind == Hull.Worker).ToArray();
+            Require(crew.Length == rules.StartingWorkers && crew.Any(u => u.Id == 5 && u.X == -1298900 && u.Y == -651000)
+                && crew.All(u => live.Units.Any(v => v.Id == u.Id && v.Seat == 0 && v.Kind == Hull.Worker &&
+                    v.X == u.X && v.Y == u.Y && v.Heading == u.Heading))
+                && live.Units.Any(u => u.Id == 22 && u.Seat == 1 && u.Kind == Hull.Depot && u.X == -1281000 && u.Y == -666000),
+                "Contact changed the West crew or the requested depot is not visible");
+            RejectRecording(() => RecordedMatch.Decode(contact), "staged pressure as ordinary player history");
+            RejectRecording(() => RecordedMatch.ReadPressure(original, true), "ordinary pressure as staged");
+            RejectRecording(() => RecordedMatch.ReadPressure(contact, false), "staged pressure as unforced combat");
+            RejectRecording(() => staged.RequirePressureControl(control), "staged pressure as an ordinary comparison");
+            var root = ScenarioFiles.NewFolder("pressure-library");
+            try
+            {
+                var ordinary = new MatchLibrary(Path.Combine(root, "RidgeMatches"));
+                var prepared = MatchLibrary.FieldPreparation(Path.Combine(root, "PressureFixture"));
+                RejectRecording(() => ordinary.Store("staged", staged), "pressure fixture in a player library");
+                RejectRecording(() => prepared.Store("calm", played), "player save in a pressure library");
+                var entry = prepared.Store("contact", staged);
+                Require(entry.CanResume && prepared.Read(entry.Id).Encode().AsSpan().SequenceEqual(contact),
+                    "Field pressure library changed the archive");
+                RejectRecording(() => new MatchLibrary(prepared.Folder).Read(entry.Id), "staged container as a player save");
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        // One test-only edit places a supported East depot in sight of the
+        // existing West battery. The host owns the next decision and all fire.
+        internal static RecordedMatch PrepareFieldPressure(RecordedMatch source, int x, int y)
+        {
+            var rules = RidgeConfig.Standard;
+            var survey = RidgeMap.Generate(ScenarioRules.DefaultSeed, coverCount:rules.CoverCount);
+            var control = source.PressureControl(survey, Side.Custodians, rules, 0);
+            var game = control.Fork(1);
+            using var history = game.Continue(control);
+            int target = game.StageLandmarkActor(1, Hull.Depot, x, y);
+            game.ThinkControllers();
+            if (!game.AllActiveSeatsReady) throw new InvalidDataException("Field pressure lost seat readiness.");
+            game.Step();
+            var prepared = history.Capture();
+            prepared.RequirePressureControl(control, true);
+            if (game.View(0).Units.SingleOrDefault(u => u.Id == target) is not { Kind: Hull.Depot, Seat: 1 } site ||
+                site.X != x || site.Y != y)
+                throw new InvalidDataException("The prepared depot is not visible to West at the requested site.");
+            return prepared;
         }
 
         // Watch compares just this link's commands. The same player may have

@@ -104,21 +104,30 @@ namespace Crossing
             {
                 0 => null,
                 1 => new HostLibrary(solo, input, replies, notices, freeSpace),
+#if CROSSING_FIELD_FIXTURE || CROSSING_CHECKS
+                2 when solo => new HostLibrary(solo, input, replies, notices, freeSpace, preparation:true),
+#endif
                 _ => throw new InvalidDataException()
             };
         }
 
         private HostLibrary(bool solo, BinaryReader input, TextWriter replies, TextWriter notices,
-            Func<string,long?>? freeSpace)
+            Func<string,long?>? freeSpace, bool preparation=false)
         {
             this.input = input;
             this.replies = replies;
             this.notices = notices;
-            Library = new MatchLibrary(input.ReadString(), RidgeScale.Default, freeSpace ?? MatchLibrary.Available);
+            string folder=input.ReadString();
+#if CROSSING_FIELD_FIXTURE || CROSSING_CHECKS
+            if (preparation) Library = new MatchLibrary(folder, freeSpace ?? MatchLibrary.Available);
+            else
+#endif
+                Library = new MatchLibrary(folder, RidgeScale.Default, freeSpace ?? MatchLibrary.Available);
             West = (Side)input.ReadByte();
             string id = input.ReadString();
             int tick = input.ReadInt32();
             long applied = input.ReadInt64();
+            if (preparation && (id.Length==0 || tick!=-1 || applied!=-1)) throw new InvalidDataException();
             if (tick < -1 || applied < -1 || (applied >= 0 && tick < 0) || (tick >= 0 && id.Length == 0))
                 throw new InvalidDataException();
             if (id.Length != 0)

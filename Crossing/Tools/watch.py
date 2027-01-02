@@ -27,6 +27,15 @@ from watch_stops import require, survey_code
 
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 HOST = ROOT / "Crossing/Builds/Host/CrossingServer"
+PRESSURE_HOST = ROOT / "Crossing/Builds/PressureHost/CrossingServer"
+PRESSURE_FIXTURE = ROOT / "Crossing/Tests/Fixtures/Scenarios/field-pressure/contact.rcm"
+
+
+def host_binary(staged=False):
+    require(type(staged) is bool, "Staged field pressure flag must be boolean")
+    return PRESSURE_HOST if staged else HOST
+
+
 MIN_TIMING_TICKS = 60
 # Watch passes signed Int32 ticks to the player and iterates through cycle zero.
 WATCH_INT_MAX = 2**31 - 1
@@ -358,6 +367,13 @@ def digest(path):
     return sha.hexdigest()
 
 
+def require_pressure_fixture(sha):
+    # A fixture operation can replace much more than the depot. Accept only
+    # the reviewed preparation from this sealed checkout, including on readback.
+    require(PRESSURE_FIXTURE.is_file() and not PRESSURE_FIXTURE.is_symlink()
+            and sha == digest(PRESSURE_FIXTURE), "Expected the reviewed field-pressure contact recording")
+
+
 def private_file(path):
     for item, mode in ((path.parent, stat.S_IFDIR | 0o700), (path, stat.S_IFREG | 0o600)):
         status = item.lstat()
@@ -472,9 +488,13 @@ def field_gesture(t, crew):
                                   o["x"], o["y"]) for o in t["orders"]])
 
 
-def field_receipt(log, opening, single, resolution, pressure_sha=None):
+def field_receipt(log, opening, single, resolution, pressure_sha=None, pressure_staged=False):
     """Join local Stopwatch stamps to the verified host inputs and exact rendered reports."""
     from workspace import unique
+    require(type(pressure_staged) is bool and (not pressure_staged or bool(pressure_sha)),
+            "Staged field pressure requires --field-pressure")
+    if pressure_staged:
+        require_pressure_fixture(pressure_sha)
     rows = re.findall(r"^Watch field verified (.+)$", log, re.M)
     require(len(rows) == (2 if pressure_sha is None else 3), "Missing or unexpected field trial")
     trials = [json.loads(row, object_pairs_hook=unique) for row in rows]
@@ -503,15 +523,19 @@ def field_receipt(log, opening, single, resolution, pressure_sha=None):
                                        "clickTraces", "clickTraceTick", "responseTraces", "responseTraceTick")) and
                 field_stamps(trial, "frequency", "queuedAt", "capturedAt", "drainAt", "ackAt", "observedAt", "motionAt") and
                 trial["queuedAt"] <= trial["capturedAt"] <= trial["drainAt"], "Missing or unordered gesture or HUD receipt")
+        require(type(trial.get("pressureStaged")) is bool, "Missing or invalid field pressure staging flag")
         gesture = field_gesture(trial, index != 0)
         if index < 2:
             require(trial["opening"] == opening and trial["openingTick"] == 1 and trial["pressureSha256"] == "" and
+                    trial["pressureStaged"] is False and
                     trial["visibleTraces"] == trial["traceTick"] == trial["clickTraces"] ==
                     trial["clickTraceTick"] == trial["responseTraces"] == trial["responseTraceTick"] == 0,
                     "Unexpected pressure on calm opening")
             if index == 1:
                 baseline = gesture
         else:
+            require(trial["pressureStaged"] is pressure_staged,
+                    "Field pressure staging disagrees with the requested case")
             require(stops.valid_hash(pressure_sha) and trial["pressureSha256"] == pressure_sha and
                     re.fullmatch("[a-f0-9]{32}", trial["opening"]) and
                     len({opening, control["id"], group["id"], trial["opening"], trial["id"]}) == 5 and
@@ -593,14 +617,21 @@ def field_receipt(log, opening, single, resolution, pressure_sha=None):
             movedReportToLens=intervals([(trial["observedAt"], motion["lensAt"])]),
             lensToReadback=intervals([(motion["lensAt"], motion["readAt"])]),
             captureToReadback=intervals([(trial["capturedAt"], motion["readAt"])]))
-    return dict(single=control, group=group, pressure=trials[2] if pressure_sha else None, notes=[
+    notes = [
         "Functional samples only. Capture is a virtual right press with deliberate delay. Preview and acknowledgment are HUD layout.",
         "One gesture per trial. Per-order samples share a gesture. These samples cannot establish peak load or typical latency.",
         "Pressure requires distinct fresh visible traces at selection and target. Only responseTraces reports fresh fire at first motion.",
         "Acceptance ends at client receipt. Movement is the first visible moved pose after lens submission.",
         "Offscreen includes synchronous readback, conversion and PNG encoding. The live survey sweep precedes selection.",
         "Each crew trial checks a distinct in-flight pose. The later overview and home jumps are paused controls.",
-        "Host validation, commit and publication wall clocks, GPU completion, sound and physical display are unobserved."])
+        "Host validation, commit and publication wall clocks, GPU completion, sound and physical display are unobserved."]
+    if pressure_staged:
+        notes.append("The simulator prepared the encounter. This run verifies only the live response after preparation.")
+    return dict(single=control, group=group,
+                pressure=trials[2] if pressure_sha and not pressure_staged else None,
+                stagedPressure=trials[2] if pressure_staged else None,
+                pressureStaged=pressure_staged,
+                notes=notes)
 
 
 def population_row(population):
@@ -2295,6 +2326,10 @@ def live_result(folder, args, player):
         else:
             require(fields["stamp"] == landscape_stamp(args.seed,args.compact), "Unexpected live desk survey")
         desk = (log,fields["board"],fields["stamp"])
+    pressure_staged = getattr(args, "field_pressure_staged", False)
+    require(type(pressure_staged) is bool and (not pressure_staged or
+            args.verify_field_orders and bool(getattr(args, "field_pressure_sha256", None))),
+            "Staged field pressure requires --field-pressure and functional --verify-field-orders")
     prelude = None
     if args.verify_live_issues:
         prelude = 0 if not args.verify_field_orders else 3 if getattr(args, "field_pressure_sha256", None) else 2
@@ -2424,18 +2459,24 @@ def live_result(folder, args, player):
                 raw.append(steps)
         saves = re.findall(r"^Private solo save verified id=([a-f0-9]{32}) tick=1$", log, re.M)
         require(len(saves) == 1, "Missing private solo save control")
-        result["input"] = input_receipt(log, saves[0], fields["board"], fields["stamp"], digest(HOST))
+        result["input"] = input_receipt(
+            log, saves[0], fields["board"], fields["stamp"], digest(host_binary(pressure_staged)))
         if args.verify_field_orders:
             pressure = getattr(args, "field_pressure_sha256", None)
-            result["fieldOrders"] = field_receipt(log, saves[0], result["input"], (args.width, args.height), pressure)
+            result["fieldOrders"] = field_receipt(
+                log, saves[0], result["input"], (args.width, args.height), pressure, pressure_staged=pressure_staged)
             saves.append(result["fieldOrders"]["group"]["id"])
             if pressure:
                 copy = Path("field-pressure.rcm")
                 private_file(folder / copy)
                 require(digest(folder / copy) == pressure, "Changed pressure recording")
                 raw.append(copy)
-                trial = result["fieldOrders"]["pressure"]
-                saves.extend((trial["opening"], trial["id"]))
+                trial = result["fieldOrders"]["stagedPressure" if pressure_staged else "pressure"]
+                if pressure_staged:
+                    raw.extend(Path("live-issues/PressureFixture") / (key + ".crossing-match")
+                               for key in (trial["opening"], trial["id"]))
+                else:
+                    saves.extend((trial["opening"], trial["id"]))
         for key in (*saves, result["input"]["id"]):
             raw.append(Path("live-issues/RidgeMatches") / (key + ".crossing-match"))
         for item in raw:
@@ -2555,6 +2596,8 @@ def parse_case(argv=None):
                         help="Include live issue controls, ordered crew March and paused camera jumps before warmup")
     parser.add_argument("--field-pressure", metavar="SOLO.rcm", default=argparse.SUPPRESS,
                         help="Repeat the same crew gesture during fresh visible fire after a live solo restore")
+    parser.add_argument("--field-pressure-staged", action="store_true", default=argparse.SUPPRESS,
+                        help="Use a labelled staged --field-pressure fixture instead of an unprepared match")
     parser.add_argument("--verify-live-issues", action="store_true", help="Check live issue controls before recorded cycles")
     parser.add_argument("--speed", metavar="X", help="Live Watch speed in tenths, e.g. 1.1 or 8")
     parser.add_argument("--seed", type=int)
@@ -2615,6 +2658,8 @@ def parse_case(argv=None):
                                          args.inputs,args.stop,args.sequence)) or args.cycles!=1):
             parser.error("--fresh-menu requires --lobby --live-desk and --cycles 1 without deployment or study controls")
     args.verify_live_issues |= args.verify_field_orders
+    if hasattr(args, "field_pressure_staged") and not hasattr(args, "field_pressure"):
+        parser.error("--field-pressure-staged requires --field-pressure and functional --verify-field-orders")
     if hasattr(args, "field_pressure"):
         if not args.verify_field_orders or args.timing:
             parser.error("--field-pressure requires functional --verify-field-orders")
@@ -2623,6 +2668,8 @@ def parse_case(argv=None):
             private_file(source)
             require(source.suffix == ".rcm" and source.stat().st_size > 0, "Expected a private solo .rcm")
             args.field_pressure_sha256 = digest(source)
+            if getattr(args, "field_pressure_staged", False):
+                require_pressure_fixture(args.field_pressure_sha256)
             args.field_pressure = str(source.resolve(strict=True))
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
@@ -3418,8 +3465,10 @@ def _single(args):
     architecture = check_player(args.dry_run)
     if args.verify_live_issues:
         import managed
-        managed.require_host(ROOT / "Crossing")
-        native_host = digest(HOST)
+        staged_host = getattr(args, "field_pressure_staged", False)
+        host = host_binary(staged_host)
+        managed.require_host(ROOT / "Crossing", field_pressure=staged_host)
+        native_host = digest(host)
     recording = digest(Path(args.replay)) if args.replay else None
     stamp = player_stamp() if args.sequence or not args.replay else None
     contents = player_stamp(contents=True) if stamp else None
@@ -3434,7 +3483,7 @@ def _single(args):
     contract = None
     def available():
         if args.verify_live_issues:
-            require(not HOST.is_symlink() and digest(HOST) == native_host, "Input host changed during capture")
+            require(not host.is_symlink() and digest(host) == native_host, "Input host changed during capture")
         if args.workload:
             bind_workload(args, folder)
         if getattr(args,"live_desk",False):

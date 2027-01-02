@@ -13,6 +13,11 @@
     <AnalysisLevel>latest</AnalysisLevel>
     <UseSharedCompilation>false</UseSharedCompilation>
   </PropertyGroup>
+  <!-- Staged field-pressure witness only. Tools/managed.py always passes this
+       global property, so an inherited environment cannot select it. -->
+  <PropertyGroup Condition="'$(CrossingFieldPressure)' == 'true'">
+    <DefineConstants>$(DefineConstants);CROSSING_FIELD_FIXTURE</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Assets/Core/*.cs" />
     <Compile Include="../Assets/Link/*.cs" />

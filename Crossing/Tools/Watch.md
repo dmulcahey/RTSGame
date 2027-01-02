@@ -402,6 +402,18 @@ benchmark/run-comparison.sh --watch --verify-field-orders --field-pressure "$pre
 
 Compare `fieldOrders.group` and `fieldOrders.pressure`. The two live flights must use the same camera endpoints, crew, gesture and formation. Check the click, drag and target against their submitted camera samples and ticks. The captured press must survive the next submission. The lens and HUD must match the requested dimensions even when the batch window is smaller. `clickTraces` and `visibleTraces` count fresh damage traces whose endpoints project inside the lens and clear the HUD at selection and targeting. Only `responseTraces` describes fresh fire at the first moving pose. Inspect the paired overview and home jumps at their shared paused tick separately.
 
+The **staged** check accepts only an exact copy of `contact.rcm` from the paired [field pressure fixture](../Tests/Fixtures/Scenarios/field-pressure/inputs.json). The simulator reuses the exact private deposits and places one East depot on supported, unoccupied ground after both seats commit. West’s existing headquarters supplies the fire. The host runs combat and movement with the original crew, rules and visibility. From the sealed root with the matching diagnostic player and a private evidence directory, run
+
+```sh
+Crossing/Tools/host.sh --field-pressure-staged
+(cd Crossing && Tools/scenario.sh fixture verify Tests/Fixtures/Scenarios/field-pressure)
+pressure_dir="$(mktemp -d "$evidence/pressure.XXXXXXXX")"
+install -m 600 Crossing/Tests/Fixtures/Scenarios/field-pressure/contact.rcm "$pressure_dir/contact.rcm"
+benchmark/run-comparison.sh --watch --verify-field-orders --field-pressure "$pressure_dir/contact.rcm" --field-pressure-staged --west Custodians --seed 68231 --starts 0 --speed 8 --warmup-ticks 120 --cycles 1 --ticks 300 --timeout 400 --output "$evidence/staged-crew-pressure"
+```
+
+This run uses the separate diagnostic host for all three trials. A true `fieldOrders.pressureStaged` and empty `pressure` identify the preparation only. Apply the same live checks above to `fieldOrders.group` and `fieldOrders.stagedPressure`. Require fresh West-visible host fire and damage at both gestures, the offscreen click and drag, and the resulting group target. Old damage alone fails. Keep unstaged field pressure, the ordinary host check and unforced native graphics startup open until each passes separately. Use `fixture prepare field-pressure --output NEW_DIRECTORY` through the [scenario workflow](../Tests/SCENARIOS.md#track-test-inputs) to regenerate the files for review after a rule change.
+
 Use `intervalsMs` for functional diagnosis. Each arm samples one virtual gesture, with a deliberate delay before draining the captured press. Preview and acknowledgment describe HUD layout. Offscreen completion includes synchronous readback, conversion and PNG encoding. The projection checks leave pixel visibility, tactical contrast, accessibility and sound open. Test typical and peak latency, sustained combat, GPU completion and physical display separately. Omit `--timing`. The ordinary live cycles still use the exclusive measurement window.
 
 ## Use a stop as a scale fixture

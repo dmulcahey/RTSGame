@@ -83,6 +83,26 @@ namespace Crossing
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
         public string Folder { get; }
+        internal bool PressureFixture { get; }
+        // A diagnostic archive must stay unreadable as a player save even
+        // when someone copies it out of the offscreen run directory.
+        private int StorageMagic => PressureFixture ? 0x31504643 : Magic; // CFP1
+
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS || CROSSING_FIELD_FIXTURE
+        public static MatchLibrary FieldPreparation(string folder) =>
+            new MatchLibrary(folder, Available);
+
+        internal MatchLibrary(string folder, Func<string,long?> freeSpace)
+            : this(folder, RidgeScale.Default, freeSpace)
+        {
+            if (Path.GetFileName(Folder)!="PressureFixture")
+                throw new InvalidDataException("Field preparations require their own directory.");
+            PressureFixture=true;
+        }
+#endif
+
+        private void RequireOrigin(bool staged) =>
+            MatchStream.Check(staged==PressureFixture,"Recording origin differs from the library.");
 
         private readonly RidgeScaleSnapshot scale;
         private readonly Func<string,long?> freeSpace;
@@ -133,10 +153,10 @@ namespace Crossing
             CheckPath(path,false);
         }
 
-        private static MatchEntry Describe(string id,string title,DateTime created,Duel end,
+        private MatchEntry Describe(string id,string title,DateTime created,Duel end,
             int startTick,IReadOnlyList<PlanRow>? draft)
         {
-            MatchStream.Check(!end.StagedSource,"A staged match cannot enter the player library.");
+            RequireOrigin(end.StagedSource);
             MatchStream.Check(end.Map == Arena.Ridge && end.AllActiveSeatsReady, "All participants must have deployed on Ridge.");
             MatchStream.Check(end.Solo || end.Winner >= 0, "A multiplayer match must finish before it can be saved.");
             if (draft != null && draft.Count>0)
@@ -148,11 +168,11 @@ namespace Crossing
                 end.GuardSpeedMmPerSecond);
         }
 
-        private static byte[] Header(MatchEntry entry,PreparedMatchChain body,RecordedMatch match)
+        private byte[] Header(MatchEntry entry,PreparedMatchChain body,RecordedMatch match)
         {
             using var buffer = new MemoryStream();
             using var writer = new BinaryWriter(buffer);
-            writer.Write(Magic);
+            writer.Write(StorageMagic);
             writer.Write(FormatVersion);
             writer.Write(RecordedMatch.GameRevision);
             writer.Write(MatchChain.Version);
@@ -384,7 +404,7 @@ namespace Crossing
         internal MatchEntry Store(string title,FrozenMatchChain match,IReadOnlyList<PlanRow>? draft=null,
             RidgeMap? checkpointTerrain=null)
         {
-            MatchStream.Check(!match.Tail.Staged,"A staged match cannot enter the player library.");
+            RequireOrigin(match.Tail.Staged);
             using var body=match.Prepare();
             return Store(title,body,match.StartTick,draft,checkpointTerrain);
         }
@@ -398,7 +418,7 @@ namespace Crossing
         private MatchEntry Store(string title, RecordedMatch match, IReadOnlyList<PlanRow>? draft, RidgeMap? checkpointTerrain)
         {
             if (match == null) throw new ArgumentNullException(nameof(match));
-            MatchStream.Check(!match.Staged,"A staged match cannot enter the player library.");
+            RequireOrigin(match.Staged);
             using var body=new PreparedMatchChain(default,match);
             return Store(title,body,match.StartTick,draft,checkpointTerrain);
         }
@@ -407,7 +427,7 @@ namespace Crossing
             IReadOnlyList<PlanRow>? draft,RidgeMap? checkpointTerrain)
         {
             var match=body.Tail;
-            MatchStream.Check(!match.Staged,"A staged match cannot enter the player library.");
+            RequireOrigin(match.Staged);
             MatchStream.Check(match.Scale.PhysicalRevision == scale.PhysicalRevision, "Incompatible library physical profile.");
             if (!ValidTitle(title)) throw new ArgumentException("Choose a short, single-line match title.", nameof(title));
             // Describe seeks from the last checkpoint. Check the same headers
@@ -454,7 +474,7 @@ namespace Crossing
         private MatchEntry ReadHeader(BinaryReader file, string id, out long length, out byte[] digest)
         {
             using var data = new BinaryReader(new MemoryStream(SummaryBytes(file), false));
-            MatchStream.Check(data.ReadInt32() == Magic, "Unknown match library format.");
+            MatchStream.Check(data.ReadInt32() == StorageMagic, "Unknown match library format.");
             MatchStream.Check(data.ReadInt32() == FormatVersion, "Incompatible match. Open with its original game version.");
             int revision = data.ReadInt32();
             int archive = data.ReadInt32();
@@ -531,7 +551,7 @@ namespace Crossing
             try
             {
                 var entry=ReadHeader(file,id,out _,out byte[] digest);
-                var chain=new MatchChainPlayback(file.BaseStream,scale,atEnd:true);
+                var chain=new MatchChainPlayback(file.BaseStream,scale,atEnd:true,staged:PressureFixture);
                 MatchStream.Check(chain.IsSealedFile && chain.Complete && chain.Seal.AsSpan().SequenceEqual(digest),"Damaged saved match.");
                 var actual=Describe(id,entry.Title,entry.CreatedUtc,chain.Game,chain.StartTick,entry.Draft);
                 MatchStream.Check(entry.StartTick==actual.StartTick && entry.EndTick==actual.EndTick &&

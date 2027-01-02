@@ -191,19 +191,19 @@ namespace Crossing
 
         private static DirectoryInfo RenewalBundle() => new(Path.Combine("Tests","Fixtures","Scenarios",RenewalFixture));
 
-        private static byte[] RenewalLeaf(DirectoryInfo bundle,string name)
+        private static byte[] FixtureLeaf(DirectoryInfo bundle,string name)
         {
             var file=new FileInfo(Path.Combine(bundle.FullName,name));
             if(!file.Exists || (file.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
-                throw new InvalidDataException("Missing or linked staged renewal companion.");
+                throw new InvalidDataException("Missing or linked scenario companion.");
             return Read(file.FullName,StarterFixtureByteLimit);
         }
 
         private static (RenewalSource Source,byte[] Deposits,byte[] Expected) ReadRenewalInputs(DirectoryInfo bundle)
         {
             RequireUnlinked(bundle);
-            byte[] deposits=RenewalLeaf(bundle,RenewalDeposits),expected=RenewalLeaf(bundle,RenewalExpectedFile);
-            using var sourceDocument=ScenarioScript.Document(Text(RenewalLeaf(bundle,Source)));
+            byte[] deposits=FixtureLeaf(bundle,RenewalDeposits),expected=FixtureLeaf(bundle,RenewalExpectedFile);
+            using var sourceDocument=ScenarioScript.Document(Text(FixtureLeaf(bundle,Source)));
             using var expectedDocument=ScenarioScript.Document(Text(expected));
             RenewalSource? source;
             RenewalExpected? shape;
@@ -227,7 +227,7 @@ namespace Crossing
             var names=new[]{RenewalDeposits,RenewalExpectedFile,Archive,Source};
             if(!bundle.EnumerateFileSystemInfos().Select(item=>item.Name).OrderBy(name=>name,StringComparer.Ordinal)
                 .SequenceEqual(names)) throw new InvalidDataException("Unexpected entries in the staged renewal bundle.");
-            byte[] archive=RenewalLeaf(bundle,Archive);
+            byte[] archive=FixtureLeaf(bundle,Archive);
             if(Hash(archive).ToLowerInvariant()!=source.archiveSha256)
                 throw new InvalidDataException("Staged renewal recording does not match its tracked checksum.");
             return archive;
@@ -262,8 +262,77 @@ namespace Crossing
                 throw new InvalidDataException("Recording bytes do not come from the staged renewal recipe.");
         }
 
+        // The simulator owns the recipe. The paired openings must come from the
+        // same private deposits, never a second draw of the public survey.
+        private const string PressureFixture = "field-pressure";
+        private const string PressureOwner = "SCENARIOS.DuelChecks.BranchChecks";
+        private static DirectoryInfo PressureBundle() =>
+            new(Path.Combine("Tests", "Fixtures", "Scenarios", PressureFixture));
+
+        private static readonly (int X, int Y) DepotPosition = (-1281000, -666000);
+
+        private static (byte[] Original, byte[] Contact) RecordPressure()
+        {
+            var rules = RidgeConfig.Standard;
+            var survey = RidgeMap.Generate(ScenarioRules.DefaultSeed, coverCount:rules.CoverCount);
+            var fixedSurvey = Scenario.Situation.DepositSurvey(survey, PressureFixture, PressureOwner);
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, true, fixedSurvey, 0);
+            var original = ScenarioRules.Capture(game, 2);
+            var contact = DuelChecks.PrepareFieldPressure(original, DepotPosition.X, DepotPosition.Y);
+            return (original.Encode(), contact.Encode());
+        }
+
+        private static (string Name, byte[] Data)[] PressureFiles(byte[] original, byte[] contact)
+        {
+            var bundle = PressureBundle();
+            RequireUnlinked(bundle);
+            var deposits = FixtureLeaf(bundle, "deposits.json");
+            var inputs = Encoding.UTF8.GetBytes(Json(new {
+                format=1, seed=ScenarioRules.DefaultSeed, deployment=0, controlTick=1, applied=2,
+                stage="place-east-depot", actor=22, xMm=DepotPosition.X, yMm=DepotPosition.Y
+            }));
+            var expected = Encoding.UTF8.GetBytes(Json(new {
+                format=1, staged=true, endTick=2, seat=0, visibleDepot=22, worker=5,
+                workerXmm=-1298900, workerYmm=-651000, crewUnchanged=true, openingIdentical=true
+            }));
+            var source = Encoding.UTF8.GetBytes(Json(new {
+                format=1, origin="simulator-generated", recipe=PressureFixture, selector=PressureOwner,
+                archiveSha256=Hash(original), contactSha256=Hash(contact), depositsSha256=Hash(deposits),
+                inputsSha256=Hash(inputs), expectedSha256=Hash(expected)
+            }));
+            return new (string, byte[])[] { (Archive, original), ("contact.rcm", contact),
+                ("deposits.json", deposits), ("inputs.json", inputs), ("expected.json", expected), (Source, source) };
+        }
+
+        private static string PreparePressure(string? output)
+        {
+            var (original, contact) = RecordPressure();
+            var folder = DirectoryFor(Path.Combine(NewFolder("fixture-candidates", output), PressureFixture));
+            foreach (var (name, data) in PressureFiles(original, contact)) Save(Path.Combine(folder, name), data);
+            return folder;
+        }
+
+        internal static (byte[] Original, byte[] Contact) PressureInputs(DirectoryInfo? candidate = null)
+        {
+            var bundle = candidate ?? PressureBundle();
+            RequireUnlinked(bundle);
+            // Rebuild from the reviewed input on fixture admission. Ordinary
+            // branch checks consume the two recorded cuts directly.
+            var (original, contact) = candidate == null ?
+                (FixtureLeaf(bundle, Archive), FixtureLeaf(bundle, "contact.rcm")) : RecordPressure();
+            var files = PressureFiles(original, contact);
+            if (bundle.EnumerateFileSystemInfos().Count() != files.Length)
+                throw new InvalidDataException("Incomplete or extended field pressure bundle.");
+            foreach (var (name, data) in files)
+                if ((candidate != null || name != Archive && name != "contact.rcm") &&
+                    !data.AsSpan().SequenceEqual(FixtureLeaf(bundle, name)))
+                    throw new InvalidDataException($"Changed field pressure fixture {name}.");
+            return (original, contact);
+        }
+
         internal static string PrepareSynthetic(string id, string? output = null)
         {
+            if(id==PressureFixture) return PreparePressure(output);
             if(id==RenewalFixture) return PrepareRenewal(output);
             if(Occupied(id)) return PrepareOccupied(id,output);
             if (id is "combat-archive-issues" or "combat-archive-live-flight-approach")
@@ -337,6 +406,7 @@ namespace Crossing
         internal static void VerifySynthetic(string folder)
         {
             var input=new DirectoryInfo(Path.GetFullPath(folder));
+            if(input.Name==PressureFixture) { PressureInputs(input); return; }
             if(input.Name==RenewalFixture) { VerifyRenewal(input); return; }
             if(Occupied(input.Name))
             {

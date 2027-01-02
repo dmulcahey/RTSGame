@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "seed": 68231,
+  "deployment": 0,
+  "controlTick": 1,
+  "applied": 2,
+  "stage": "place-east-depot",
+  "actor": 22,
+  "xMm": -1281000,
+  "yMm": -666000
+}

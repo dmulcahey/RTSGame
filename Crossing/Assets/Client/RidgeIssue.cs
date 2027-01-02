@@ -607,6 +607,7 @@ namespace Crossing
                 // Field pressure replaces the menu solo with a host-equivalent
                 // control on the verified recording's own opening. Verify that
                 // one source and its control before the library changes.
+                bool staged=Environment.GetEnvironmentVariable("CROSSING_WATCH_FIELD_PRESSURE_STAGED")=="1";
                 RecordedMatch? pressure=null;
                 string digest="";
                 if (Setting("VERIFY_FIELD_ORDERS")=="1" &&
@@ -615,12 +616,11 @@ namespace Crossing
                     var bytes=File.ReadAllBytes(pressurePath);
                     digest=WatchDigest(bytes);
                     if (digest!=Setting("FIELD_PRESSURE_SHA256")) throw new InvalidDataException("Changed pressure recording.");
-                    pressure=RecordedMatch.Decode(bytes);
-                    pressure.Verify();
+                    pressure=RecordedMatch.ReadPressure(bytes,staged);
                 }
                 RecordedMatch saved;
                 if (pressure!=null)
-                    saved=pressure.PressureControl(board,side,RidgeConfig.Standard,starts);
+                    saved=pressure.PressureControl(board,side,RidgeConfig.Standard,starts,staged);
                 else
                 {
                     var solo=new Duel(Arena.Ridge,side,player.Observe(0).FactionOf(1),RidgeConfig.Standard,
@@ -659,20 +659,23 @@ namespace Crossing
             RecordedMatch? archive,string digest)
         {
             var project=new FileInfo(Environment.GetCommandLineArgs()[0]).Directory!.Parent!.Parent!.Parent!.Parent!;
-            var helper=Path.Combine(project.FullName,"Host","CrossingServer");
+            var helper=Path.Combine(project.FullName,archive?.Staged==true ? "PressureHost" : "Host","CrossingServer");
             string binary=WatchDigest(File.ReadAllBytes(helper));
             foreach (var frame in VerifyDrill(helper)) yield return frame;
             bool measure=Setting("VERIFY_FIELD_ORDERS")=="1";
-            foreach (var frame in FieldTrial(opening,prior,render,helper,binary,measure,false)) yield return frame;
+            foreach (var frame in FieldTrial(library!,opening,prior,render,helper,binary,measure,false)) yield return frame;
             if (measure)
-                foreach (var frame in FieldTrial(opening,prior,render,helper,binary,true,true)) yield return frame;
+                foreach (var frame in FieldTrial(library!,opening,prior,render,helper,binary,true,true)) yield return frame;
             if (measure && archive!=null)
             {
-                var pressure=library!.Store("Field pressure",archive);
+                var local=archive.Staged
+                    ? MatchLibrary.FieldPreparation(Path.Combine(Path.GetDirectoryName(library!.Folder)!,"PressureFixture"))
+                    : library!;
+                var pressure=local.Store("Field pressure",archive);
                 if (!pressure.CanResume || pressure.Board!=opening.Board || pressure.West!=opening.West ||
                     pressure.EndTick<=opening.EndTick || pressure.SeatCount!=opening.SeatCount)
                     throw new InvalidDataException("Expected a later, resumable solo position on the same board and seat.");
-                foreach (var frame in FieldTrial(pressure,archive,render,helper,binary,true,true,digest)) yield return frame;
+                foreach (var frame in FieldTrial(local,pressure,archive,render,helper,binary,true,true,digest)) yield return frame;
             }
         }
 
@@ -708,6 +711,7 @@ namespace Crossing
             public int crew,inputTick,endTick,resumedTick,targetX,targetY;
             public long frequency=Clock.Frequency,drainAt,firstSequence,motionAt;
             public string pressureSha256="";
+            public bool pressureStaged;
             public int openingTick,cutTick,traceTick,visibleTraces,selectedBefore,selectedUnit,width,height;
             public int screenWidth,screenHeight,hudWidth,hudHeight;
             public int clickTraces,clickTraceTick,responseTraces,responseTraceTick;
@@ -786,15 +790,14 @@ namespace Crossing
             return count;
         }
 
-        private IEnumerable FieldTrial(MatchEntry opening,RecordedMatch prior,Action render,string helper,string binary,bool measure,bool group,
+        private IEnumerable FieldTrial(MatchLibrary local,MatchEntry opening,RecordedMatch prior,Action render,string helper,string binary,bool measure,bool group,
             string pressure="")
         {
-            var local=library!;
             var fieldView=ridge!;
             var lens=fieldView.Lens;
             var priorSolo=solo;
             var existing=new HashSet<string>(local.List().Select(entry=>entry.Id));
-            var trace=new FieldTrace{opening=opening.Id,openingTick=opening.EndTick,pressureSha256=pressure};
+            var trace=new FieldTrace{opening=opening.Id,openingTick=opening.EndTick,pressureSha256=pressure,pressureStaged=prior.Staged};
             var wait=new FireWait();
             var texture=lens.targetTexture;
             int completions=0,completedFrame=0;

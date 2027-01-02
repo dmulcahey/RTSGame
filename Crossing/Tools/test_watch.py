@@ -163,6 +163,52 @@ def live_capture(folder, args, metadata):
         return watch.capture(args, folder, config, None, lambda: "arm64")
 
 
+def field_trial_fixture(opening="a"*32, single_id="b"*32, group_id="e"*32, stress_open="d"*32,
+                        stress_id="f"*32, digest="c"*64, single_frames=(7, 9),
+                        crew_frames=tuple(range(1, 12)), pressure_frames=tuple(range(1, 12))):
+    """Shared fabricated field-order trials reused by unit and live_result checks."""
+    first = dict(unit=42, x=49000, y=3000, acceptedTick=18, sequence=1, pointerQueueMs=16,
+                 inputAt=100, previewAt=101, receivedAt=107, startX=40000, startY=2000, heading=0)
+
+    def cut(frame, tick, lens, sub=None):
+        return dict(frame=frame, tick=tick, lensAt=lens, submission=frame if sub is None else sub,
+                    distance=32, fov=50, grade=4,
+                    eye=dict(x=0, y=4, z=1), rotation=dict(x=0, y=0, z=0, w=1))
+
+    motion = dict(cut(single_frames[1], 19, 115, 9), beginAt=110, readAt=119, pixels="c"*64)
+    ctrl = dict(opening=opening, id=single_id, fingerprint="D"*64, crew=2, orders=[first], inputTick=17,
+                endTick=20, motion=motion, firstSequence=1, drainAt=99, motionAt=116, frequency=1000,
+                openingTick=1, cutTick=0, visibleTraces=0, traceTick=0, pressureSha256="", pressureStaged=False,
+                clickTraces=0, clickTraceTick=0, responseTraces=0, responseTraceTick=0,
+                selectedUnit=42, select=dict(x=327, y=275), target=cut(single_frames[0], 17, 72, 7),
+                width=1440, height=900, screenWidth=640, screenHeight=480, hudWidth=1440, hudHeight=900,
+                hudPress=dict(x=713, y=600), capturedPress=dict(x=713, y=300), clickTolerance=6,
+                queuedAt=89, capturedAt=90, ackAt=116, observedAt=109, press=dict(x=713, y=300),
+                targetX=first["x"], targetY=first["y"])
+    single = dict(first, id=ctrl["id"], fingerprint=ctrl["fingerprint"], endTick=20, movedTick=19,
+                  acceptanceMs=7, movementMs=16)
+
+    def crew_row(frames, row_id, open_id, **extra):
+        row_motion = dict(cut(frames[8], 19, 115, 9), beginAt=110, readAt=119, pixels="c"*64)
+        return dict(ctrl, id=row_id, opening=open_id, firstSequence=2, endTick=22, resumedTick=21,
+                    selectedBefore=1, dragFrom=dict(x=320, y=270), dragTo=dict(x=694, y=300),
+                    yard=dict(cut(frames[0], 10, 12, 1), eye=dict(x=-6, y=4, z=1)),
+                    sweeping=dict(cut(frames[1], 11, 18, 2), eye=dict(x=-4, y=4, z=1)),
+                    survey=cut(frames[2], 12, 30, 3), cutTick=12, click=cut(frames[3], 13, 40, 4),
+                    down=cut(frames[4], 14, 50, 5), up=cut(frames[5], 15, 60, 6),
+                    target=cut(frames[6], 16, 72, 7), delayed=cut(frames[7], 17, 94, 8), motion=row_motion,
+                    orders=[first, dict(first, sequence=2, unit=43, x=48000)],
+                    overview=dict(row_motion, frame=frames[9], submission=10, tick=20, beginAt=140, lensAt=142,
+                                  readAt=145, distance=92, pixels="f"*64),
+                    home=dict(row_motion, frame=frames[10], submission=11, tick=20, beginAt=155, lensAt=160,
+                              readAt=170), **extra)
+
+    crew = crew_row(crew_frames, group_id, opening)
+    stress = crew_row(pressure_frames, stress_id, stress_open, openingTick=2, traceTick=16,
+                      clickTraces=2, clickTraceTick=13, visibleTraces=1, pressureSha256=digest)
+    return cut, first, motion, ctrl, single, crew, stress
+
+
 class FreshMenuAdmission(unittest.TestCase):
     """Watch owns the one untimed menu exception. Run on changes to controls,
     census binding or scheduler routing. Private queue, fake sensors, no GPU."""
@@ -536,34 +582,8 @@ class ReplayTests(unittest.TestCase):
         for args in (self.command, ["--output", str(self.folder), "--no-record"]):
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 watch.parse_case(args + [flag])
-        opening = "a"*32
-        first = dict(unit=42, x=49000, y=3000, acceptedTick=18, sequence=1, pointerQueueMs=16,
-                     inputAt=100, previewAt=101, receivedAt=107, startX=40000, startY=2000, heading=0)
-        def cut(frame, tick, lens):
-            return dict(frame=frame, tick=tick, lensAt=lens, submission=frame, distance=32, fov=50, grade=4,
-                        eye=dict(x=0, y=4, z=1), rotation=dict(x=0, y=0, z=0, w=1))
-        motion = dict(cut(9, 19, 115), beginAt=110, readAt=119, pixels="c"*64)
-        ctrl = dict(opening=opening, id="b"*32, fingerprint="D"*64, crew=2, orders=[first], inputTick=17,
-                    endTick=20, motion=motion, firstSequence=1, drainAt=99, motionAt=116, frequency=1000,
-                    openingTick=1, cutTick=0, visibleTraces=0, traceTick=0, pressureSha256="",
-                    clickTraces=0, clickTraceTick=0, responseTraces=0, responseTraceTick=0,
-                    selectedUnit=42, select=dict(x=327, y=275), target=cut(7, 17, 72), width=1440, height=900,
-                    screenWidth=640, screenHeight=480, hudWidth=1440, hudHeight=900, hudPress=dict(x=713, y=600),
-                    capturedPress=dict(x=713, y=300), clickTolerance=6,
-                    queuedAt=89, capturedAt=90, ackAt=116, observedAt=109, press=dict(x=713, y=300),
-                    targetX=first["x"], targetY=first["y"])
-        single = dict(first, id=ctrl["id"], fingerprint=ctrl["fingerprint"], endTick=20, movedTick=19,
-                      acceptanceMs=7, movementMs=16)
-        crew = dict(ctrl, id="e"*32, firstSequence=2, endTick=22, resumedTick=21,
-                    selectedBefore=1, dragFrom=dict(x=320, y=270), dragTo=dict(x=694, y=300),
-                    yard=dict(cut(1, 10, 12), eye=dict(x=-6, y=4, z=1)),
-                    sweeping=dict(cut(2, 11, 18), eye=dict(x=-4, y=4, z=1)),
-                    survey=cut(3, 12, 30), cutTick=12, click=cut(4, 13, 40), down=cut(5, 14, 50),
-                    up=cut(6, 15, 60), target=cut(7, 16, 72), delayed=cut(8, 17, 94),
-                    orders=[first, dict(first, sequence=2, unit=43, x=48000)],
-                    overview=dict(motion, frame=10, submission=10, tick=20, beginAt=140, lensAt=142, readAt=145,
-                                  distance=92, pixels="f"*64),
-                    home=dict(motion, frame=11, submission=11, tick=20, beginAt=155, lensAt=160, readAt=170))
+        opening, digest = "a"*32, watch.digest(watch.PRESSURE_FIXTURE)
+        cut, first, motion, ctrl, single, crew, stress = field_trial_fixture(opening=opening, digest=digest)
         resolution = ctrl["width"], ctrl["height"]
         def check(individual=ctrl, **changes):
             log = "".join("Watch field verified " + json.dumps(row) + "\n" for row in (individual, dict(crew, **changes)))
@@ -673,15 +693,28 @@ class ReplayTests(unittest.TestCase):
 
         # A replayed effect from the checkpoint or an unrelated crew command
         # must fail before these functional samples can be compared.
-        digest = "c"*64
-        stress = dict(crew, id="f"*32, opening="d"*32, openingTick=2, traceTick=16,
-                      clickTraces=2, clickTraceTick=13, visibleTraces=1, pressureSha256=digest)
-        def paired(**changes):
-            log = "".join("Watch field verified " + json.dumps(row) + "\n"
-                          for row in (ctrl, crew, dict(stress, **changes)))
-            return watch.field_receipt(log, opening, single, resolution, digest)
-        proof = paired()["pressure"]["intervalsMs"]
+        def paired(staged=False, individual=ctrl, group_row=crew, **changes):
+            row = {**stress, "pressureStaged": staged, **changes}
+            log = "".join("Watch field verified " + json.dumps(item) + "\n"
+                          for item in (individual, group_row, row))
+            return watch.field_receipt(log, opening, single, resolution, digest, pressure_staged=staged)
+        calm = check()
+        self.assertIsNone(calm["pressure"])
+        self.assertIsNone(calm["stagedPressure"])
+        self.assertIs(calm["pressureStaged"], False)
+        unstaged = paired()
+        self.assertIs(unstaged["pressureStaged"], False)
+        self.assertIsNone(unstaged["stagedPressure"])
+        self.assertIs(unstaged["pressure"]["pressureStaged"], False)
+        proof = unstaged["pressure"]["intervalsMs"]
         self.assertEqual((proof["sendToReceipt"]["n"], proof["captureToReadback"]["median"]), (2, 29))
+        staged_receipt = paired(staged=True)
+        self.assertIs(staged_receipt["pressureStaged"], True)
+        self.assertIsNone(staged_receipt["pressure"])
+        self.assertIs(staged_receipt["stagedPressure"]["pressureStaged"], True)
+        self.assertEqual((staged_receipt["stagedPressure"]["intervalsMs"]["sendToReceipt"]["n"],
+                          staged_receipt["stagedPressure"]["intervalsMs"]["captureToReadback"]["median"]), (2, 29))
+        self.assertEqual(len(staged_receipt["notes"]), len(unstaged["notes"]) + 1)
         paired(responseTraces=1, responseTraceTick=18)
         paired(sweeping=dict(crew["sweeping"], eye=dict(x=-2, y=4, z=1), distance=32.00001))
         for bad in (dict(visibleTraces=0), dict(traceTick=15), dict(traceTick=18), dict(openingTick=16),
@@ -699,6 +732,40 @@ class ReplayTests(unittest.TestCase):
                     dict(orders=[dict(first, unit=41), crew["orders"][1]]), dict(ackAt=143)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 paired(**bad)
+        # Every selected trial must emit a real typed bool pressureStaged matching the request.
+        for bad_flag in (0, 1, "false", "true", None):
+            with self.subTest(bad_ctrl_flag=bad_flag), self.assertRaises(ValueError):
+                check(individual=dict(ctrl, pressureStaged=bad_flag))
+            with self.subTest(bad_group_flag=bad_flag), self.assertRaises(ValueError):
+                check(pressureStaged=bad_flag)
+            for staged_req in (False, True):
+                with self.subTest(staged=staged_req, bad_pressure_flag=bad_flag), self.assertRaises(ValueError):
+                    paired(staged=staged_req, pressureStaged=bad_flag)
+        with self.assertRaises(ValueError):
+            check(individual={k: v for k, v in ctrl.items() if k != "pressureStaged"})
+        with self.assertRaises(ValueError):
+            log = "".join("Watch field verified " + json.dumps(row) + "\n"
+                          for row in (ctrl, {k: v for k, v in crew.items() if k != "pressureStaged"}))
+            watch.field_receipt(log, opening, single, resolution)
+        for staged_req in (False, True):
+            with self.subTest(missing_on_pressure=staged_req), self.assertRaises(ValueError):
+                log = "".join("Watch field verified " + json.dumps(row) + "\n"
+                              for row in (ctrl, crew, {k: v for k, v in stress.items() if k != "pressureStaged"}))
+                watch.field_receipt(log, opening, single, resolution, digest, pressure_staged=staged_req)
+            with self.subTest(mismatched_pressure=staged_req), self.assertRaises(ValueError):
+                paired(staged=staged_req, pressureStaged=not staged_req)
+            with self.subTest(staged_on_ctrl=staged_req), self.assertRaises(ValueError):
+                paired(staged=staged_req, individual=dict(ctrl, pressureStaged=True))
+            with self.subTest(staged_on_group=staged_req), self.assertRaises(ValueError):
+                paired(staged=staged_req, group_row=dict(crew, pressureStaged=True))
+        with self.assertRaises(ValueError):
+            check(individual=dict(ctrl, pressureStaged=True))
+        with self.assertRaises(ValueError):
+            check(pressureStaged=True)
+        with self.assertRaisesRegex(ValueError, "--field-pressure"):
+            watch.field_receipt("", opening, single, resolution, None, pressure_staged=True)
+        with self.assertRaisesRegex(ValueError, "--field-pressure"):
+            watch.field_receipt("", opening, single, resolution, digest, pressure_staged=1)
 
     def test_field_pressure_requires_private_functional_input(self):
         self.source.chmod(0o600)
@@ -706,14 +773,52 @@ class ReplayTests(unittest.TestCase):
         for extra in ([], ["--verify-field-orders", "--timing"], ["--verify-field-orders", "--no-record"]):
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 watch.parse_case(argv + extra)
+        for bad_staged in (
+                ["--output", str(self.folder / "only-staged"), "--field-pressure-staged"],
+                ["--output", str(self.folder / "orders-staged"), "--verify-field-orders", "--field-pressure-staged"],
+                argv + ["--field-pressure-staged"],
+                argv + ["--verify-field-orders", "--field-pressure-staged", "--timing"],
+                argv + ["--verify-field-orders", "--field-pressure-staged", "--no-record"]):
+            with self.subTest(bad_staged=bad_staged), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                watch.parse_case(bad_staged)
         argv.append("--verify-field-orders")
         live = watch.parse_case(argv)
+        self.assertFalse(hasattr(live, "field_pressure_staged"))
         config, _ = watch.prepare_case(live, Path(live.output), None, None)
         copy = Path(config["field_pressure"])
         watch.private_file(copy)
         self.assertNotEqual(copy, self.source)
         self.assertEqual(watch.digest(copy), watch.digest(self.source))
+        self.assertNotIn("field_pressure_staged", config)
+        self.assertNotIn("CROSSING_WATCH_FIELD_PRESSURE_STAGED", watch_defaults.controls(config))
         self.assertEqual(watch_defaults.controls(config)["CROSSING_WATCH_FIELD_PRESSURE_SHA256"], watch.digest(copy))
+        staged_argv = ["--output", str(self.folder / "staged"), "--verify-field-orders",
+                       "--field-pressure", str(self.source), "--field-pressure-staged"]
+        # A valid ordinary recording cannot stand in for the reviewed depot
+        # preparation, even with the same seed and private deposits.
+        self.source.write_bytes(watch.PRESSURE_FIXTURE.with_name("original.rcm").read_bytes())
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(err):
+            watch.parse_case(staged_argv)
+        self.assertIn("reviewed field-pressure contact", err.getvalue())
+        self.assertFalse((self.folder / "staged").exists())
+        with self.assertRaisesRegex(ValueError, "reviewed field-pressure contact"):
+            watch.field_receipt("", "a"*32, {}, (1440, 900), watch.digest(self.source), pressure_staged=True)
+        self.source.write_bytes(watch.PRESSURE_FIXTURE.read_bytes())
+        staged = watch.parse_case(staged_argv)
+        self.assertIs(staged.field_pressure_staged, True)
+        staged_config, _ = watch.prepare_case(staged, Path(staged.output), None, None)
+        self.assertIs(staged_config["field_pressure_staged"], True)
+        staged_env = watch_defaults.controls(staged_config)
+        self.assertEqual(staged_env["CROSSING_WATCH_FIELD_PRESSURE_STAGED"], "1")
+        self.assertEqual(staged_env["CROSSING_WATCH_FIELD_PRESSURE_SHA256"], watch.digest(self.source))
+        self.assertEqual(watch.host_binary(False), watch.HOST)
+        self.assertEqual(watch.host_binary(True), watch.PRESSURE_HOST)
+        self.assertEqual(watch.HOST.parts[-3:], ("Builds", "Host", "CrossingServer"))
+        self.assertEqual(watch.PRESSURE_HOST.parts[-3:], ("Builds", "PressureHost", "CrossingServer"))
+        for bad in (0, 1, None, "true"):
+            with self.subTest(bad_host_flag=bad), self.assertRaises(ValueError):
+                watch.host_binary(bad)
         stale = watch.parse_case(argv)
         self.source.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "Changed pressure"):
@@ -2843,6 +2948,292 @@ class WatchTests(unittest.TestCase):
                         watch.live_result(self.folder, args, "player")
                 finally:
                     setattr(args, attr, saved)
+
+    def test_field_pressure_live_result_and_host_binding(self):
+        """Real live_result + _single host binding: unstaged uses Host/RidgeMatches, staged uses PressureHost/PressureFixture."""
+        import managed
+        count, limit = watch.stops.participant_limits()
+        opening, single_id, group_id, stress_open, stress_id = "a"*32, "b"*32, "e"*32, "d"*32, "f"*32
+
+        def write_private(path, data):
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.parent.chmod(0o700)
+            path.write_bytes(data)
+            path.chmod(0o600)
+
+        def run_case(staged, *, trial_flags=(False, False, None), wrong_host=False,
+                     move_staged_to_ridge=False, fixture_modes=(0o700, 0o600), drop_pressure_sha=False):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                root.chmod(0o700)
+                ordinary_host, pressure_host = root / "Host/CrossingServer", root / "PressureHost/CrossingServer"
+                write_private(ordinary_host, b"synthetic ordinary host")
+                write_private(pressure_host, b"synthetic pressure host")
+                source = root / "pressure.rcm"
+                write_private(source, watch.PRESSURE_FIXTURE.read_bytes() if staged else b"synthetic private solo pressure")
+                pressure_sha = watch.digest(source)
+                folder = root / "run"
+                argv = ["--output", str(folder), "--lobby", "--cycles", "1", "--warmup-ticks", "60",
+                        "--ticks", "60", "--verify-field-orders", "--field-pressure", str(source)]
+                if staged:
+                    argv.append("--field-pressure-staged")
+                args = watch.parse_case(argv)
+                watch.prepare_case(args, folder, None, None)
+                live_capture(folder, args,
+                    f"board=1234ABCD stamp=000000001234ABCD pov=-1 rules=5678CDEF seats={count} paired=True draw={limit+1}\n"
+                    "lobby=True speedTenths=10 rate=30 warmupTicks=60 survey=13 west=FarShore requested=0 starts=0 seed=68231 compact=0")
+                (folder / "memory.csv").write_text(
+                    "cycle,stage,tick,allocated,reserved,monoUsed,collections\n" +
+                    "".join(f"{c},{stage},{tick},{100+c},200,{50 if stage == 'active' else 10},0\n"
+                            for c in range(2) for stage, tick in (("open", 1), ("active", 60), ("idle", 0))))
+                frame, rendered, events = 100, 0, []
+
+                def emit(gap=1):
+                    nonlocal frame, rendered
+                    begin = frame
+                    events.extend(("LANDSCAPE STATIC cube=False views=1 meshes=1",
+                                   f"PILOT CAMERA slot=0 mirror=False begin frame={begin}",
+                                   f"PILOT CAMERA slot=0 marker=sent frame={begin}",
+                                   f"PILOT CAMERA slot=0 proven=True frame={begin + 1}"))
+                    frame, rendered = begin + 1 + gap, rendered + 1
+                    return begin, rendered
+
+                emit_run = lambda n: [emit()[0] for _ in range(n)]
+                emit_run(5)
+                for index, (viewer, test, key) in enumerate(((-1, False, "1"*32), (0, False, "2"*32),
+                                                             (1, False, "3"*32), (1, True, "4"*32))):
+                    if index:
+                        emit_run(3)
+                    match_bytes = f"issue-{key}".encode()
+                    issue_dir = folder / "live-issues/RidgeIssues" / key
+                    write_private(issue_dir / "match.rcm", match_bytes)
+                    write_private(issue_dir / "issue.json", json.dumps(dict(
+                        tick=5, applied=5, viewer=viewer, replay=True,
+                        flight=[dict(liveWatch=True, requestedX=1.0, achievedX=1.0 if viewer == -1 else 0.0)],
+                        sourceSha256=watch.stops.sha(match_bytes))).encode())
+                    if test:
+                        write_private(issue_dir / "steps.json", b"{}")
+                    events.append(f"Live issue panel verified tick=5 applied=5 viewer={viewer} test={test} frames=1 id={key}")
+                emit_run(2)
+                events.extend(("Live history verified held=6 rewind=5 live=7 viewer=0",
+                               f"Private solo save verified id={opening} tick=1",
+                               "Watch drill verified tick=2 checkpoints=2"))
+                single_frames = emit_run(2)
+                logged_host = ordinary_host if (staged == wrong_host) else pressure_host
+                events.append(
+                    f"Watch input verified host={watch.digest(logged_host)} id={single_id} board=1234ABCD "
+                    f"stamp=000000001234ABCD unit=42 x=49000 y=3000 accepted=18 moved=19 end=20 "
+                    f"queueMs=16 acceptedMs=7 movedMs=16 fingerprint={'D'*64}")
+                group_frames = emit_run(11)
+                pressure_frames = emit_run(11)
+                _, _, _, ctrl, _, crew, stress = field_trial_fixture(
+                    opening=opening, single_id=single_id, group_id=group_id, stress_open=stress_open,
+                    stress_id=stress_id, digest=pressure_sha, single_frames=single_frames,
+                    crew_frames=group_frames, pressure_frames=pressure_frames)
+                # Insert each Watch field verified line right after its own camera run.
+                insert_at = [next(i for i, s in enumerate(events) if s.startswith("Watch input verified ")) + 1]
+                insert_at.append(insert_at[0] + 44)
+                insert_at.append(len(events))
+                third_flag = staged if trial_flags[2] is None else trial_flags[2]
+                for offset, (pos, row, flag) in enumerate(zip(insert_at, (ctrl, crew, stress), (*trial_flags[:2], third_flag))):
+                    item = dict(row)
+                    if flag == "MISSING":
+                        item.pop("pressureStaged", None)
+                    else:
+                        item["pressureStaged"] = flag
+                    events.insert(pos + offset, "Watch field verified " + json.dumps(item))
+                split = len(events)
+                frame_rows = []
+                for c in range(2):
+                    for n in range(59):
+                        begin, ordinal = emit(gap=2 if n == 58 else 0)
+                        frame_rows.append(
+                            f"{c},{begin},{60 if n == 58 else n + 1},{n/30},{ordinal},{100*c+n},11,5,4,0,0,1,2,4,2,3,"
+                            f"90,2,.4,.6,3,.2,1.8,2.5,{100*c+n+7},{100*c+n},Missing,"
+                            + ("100,300,0,20" if n else "-1,-1,-1,-1"))
+                    for _ in range(watch.LOBBY_SUBMISSIONS):
+                        emit(gap=0)
+                header = ("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
+                          "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,"
+                          "publishMs,workerQueueMs,readyToPollMs,reportAgeMs,completeStamp,firstSubmitStamp,gpuEvidence,"
+                          + ",".join(watch.ALLOCATION_FIELDS))
+                (folder / "frames.csv").write_text("\n".join([header, *frame_rows]) + "\n")
+                openings = f"Watch openings pairedDraws={TEST_DRAWS} requested=0 assigned=0 stamp=000000001234ABCD\n"
+                unity_log = (folder / "unity.log").read_text().replace(" input=none ", " input=synthetic ")
+                (folder / "unity.log").write_text(
+                    unity_log.replace(openings, "\n".join(events[:split]) + "\n" + openings + "\n".join(events[split:]) + "\n", 1))
+                columns = ("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,"
+                           "rolledSeed,requested,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population")
+                rows, seats = [], ["cycle,tick,winner,seat,hash"]
+                for cycle in range(2):
+                    archive = folder / f"cycle-{cycle}.rcm"
+                    archive.write_text("synthetic recording to tick 60")
+                    packets = [f"{seat + 60:064X}" for seat in range(count)]
+                    seats.extend(f"{cycle},60,-1,{seat},{packet}" for seat, packet in enumerate(packets))
+                    rows.append(f"{cycle},0,60,12,-1,-1,10,False,Watch,4,8,68231,68232,0,0,FarShore,"
+                                f"1234ABCD,000000001234ABCD,13,5678CDEF,{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(archive)},"
+                                f"{watch.population_row(population_fixture(count, 60))}")
+                (folder / "seats.csv").write_text("\n".join(seats))
+                (folder / "ordinary.csv").write_text("\n".join([columns, *rows]))
+                for key in (opening, single_id, group_id):
+                    write_private(folder / "live-issues/RidgeMatches" / f"{key}.crossing-match", f"save-{key}".encode())
+                pressure_dir = "RidgeMatches" if (not staged or move_staged_to_ridge) else "PressureFixture"
+                for key in (stress_open, stress_id):
+                    save_path = folder / "live-issues" / pressure_dir / f"{key}.crossing-match"
+                    write_private(save_path, f"save-{key}".encode())
+                    if pressure_dir == "PressureFixture":
+                        save_path.chmod(fixture_modes[1])
+                        save_path.parent.chmod(fixture_modes[0])
+                if drop_pressure_sha:
+                    delattr(args, "field_pressure_sha256")
+                with patch.object(watch, "HOST", ordinary_host), patch.object(watch, "PRESSURE_HOST", pressure_host):
+                    return watch.live_result(folder, args, "player")
+
+        unstaged = run_case(False)
+        self.assertIs(unstaged["fieldOrders"]["pressureStaged"], False)
+        self.assertIsNone(unstaged["fieldOrders"]["stagedPressure"])
+        self.assertIs(unstaged["fieldOrders"]["pressure"]["pressureStaged"], False)
+        for key in (opening, single_id, group_id, stress_open, stress_id):
+            self.assertIn(f"live-issues/RidgeMatches/{key}.crossing-match", unstaged["files"])
+        self.assertFalse(any(k.startswith("live-issues/PressureFixture/") for k in unstaged["files"]))
+
+        staged_res = run_case(True)
+        self.assertIs(staged_res["fieldOrders"]["pressureStaged"], True)
+        self.assertIsNone(staged_res["fieldOrders"]["pressure"])
+        self.assertIs(staged_res["fieldOrders"]["stagedPressure"]["pressureStaged"], True)
+        self.assertEqual(len(staged_res["fieldOrders"]["notes"]), len(unstaged["fieldOrders"]["notes"]) + 1)
+        for key in (opening, single_id, group_id):
+            self.assertIn(f"live-issues/RidgeMatches/{key}.crossing-match", staged_res["files"])
+        for key in (stress_open, stress_id):
+            self.assertIn(f"live-issues/PressureFixture/{key}.crossing-match", staged_res["files"])
+            self.assertNotIn(f"live-issues/RidgeMatches/{key}.crossing-match", staged_res["files"])
+
+        for staged_flag in (False, True):
+            with self.subTest(wrong_host_for_staged=staged_flag), self.assertRaisesRegex(ValueError, "field input receipt"):
+                run_case(staged_flag, wrong_host=True)
+        with self.assertRaises(FileNotFoundError):
+            run_case(True, move_staged_to_ridge=True)
+        for staged_flag, bad_flags in (
+                (False, (False, False, True)), (False, (False, False, 0)), (False, (False, False, "MISSING")),
+                (True, (False, False, False)), (True, (False, False, 1)), (True, (False, False, "MISSING")),
+                (True, (True, False, True)), (True, (False, True, True))):
+            with self.subTest(staged=staged_flag, bad_flags=bad_flags), self.assertRaises(ValueError):
+                run_case(staged_flag, trial_flags=bad_flags)
+        for modes in ((0o700, 0o644), (0o750, 0o600)):
+            with self.subTest(fixture_modes=modes), self.assertRaisesRegex(ValueError, "owner-only"):
+                run_case(True, fixture_modes=modes)
+        with self.assertRaisesRegex(ValueError, "--field-pressure"):
+            run_case(True, drop_pressure_sha=True)
+
+        # _single must call managed.require_host(ROOT/"Crossing", field_pressure=staged) and bind the selected binary across capture.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            root.chmod(0o700)
+            player = root / "player"
+            write_private(player, b"synthetic player")
+            player.chmod(0o700)
+            ordinary_host, pressure_host = root / "Host/CrossingServer", root / "PressureHost/CrossingServer"
+            write_private(ordinary_host, b"ordinary host v1")
+            write_private(pressure_host, b"pressure host v1")
+            source = root / "pressure.rcm"
+            for mode, mutate_target in (("plain", None), ("unstaged", None), ("staged", None),
+                                        ("unstaged", ordinary_host), ("staged", pressure_host)):
+                staged_flag = mode == "staged"
+                write_private(source, watch.PRESSURE_FIXTURE.read_bytes() if staged_flag else b"synthetic solo pressure")
+                out = root / f"single-{mode}-{mutate_target.parent.name if mutate_target else 'clean'}"
+                argv = ["--output", str(out), "--lobby", "--cycles", "1", "--warmup-ticks", "60", "--ticks", "60"]
+                argv.extend(["--verify-live-issues"] if mode == "plain" else
+                            ["--verify-field-orders", "--field-pressure", str(source)] +
+                            (["--field-pressure-staged"] if staged_flag else []))
+                args = watch.parse_case(argv)
+                def fake_capture(_args, _folder, _config, _plan, available):
+                    available()
+                    if mutate_target is not None:
+                        mutate_target.write_bytes(b"replaced during capture")
+                    return {"ok": True}
+                with patch.object(watch, "PLAYER", player), patch.object(watch, "HOST", ordinary_host), \
+                        patch.object(watch, "PRESSURE_HOST", pressure_host), \
+                        patch.object(watch, "check_player", return_value="arm64"), \
+                        patch.object(watch, "player_stamp", return_value="stamp"), \
+                        patch.object(watch.toolchain, "scratch"), \
+                        patch.object(managed, "require_host") as req_host, \
+                        patch.object(watch, "capture", side_effect=fake_capture), \
+                        patch.object(watch, "live_result", return_value={"features": {"ok": True}}), \
+                        patch.object(watch, "save_summary", return_value=out / "summary.json"), \
+                        redirect_stdout(io.StringIO()):
+                    if mutate_target is None:
+                        watch._single(args)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Input host changed during capture"):
+                            watch._single(args)
+                        mutate_target.write_bytes(b"ordinary host v1" if not staged_flag else b"pressure host v1")
+                    req_host.assert_called_once_with(watch.ROOT / "Crossing", field_pressure=staged_flag)
+
+    def test_staged_host_symbol_never_reaches_the_ordinary_host(self):
+        """Watch trusts managed.require_host to tell the two hosts apart. Exercise the real
+        variant admission on synthetic evaluated inputs, without an SDK or a build."""
+        import managed
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (root / "Tools").mkdir()
+        for name in ("managed.py", "host.sh", "toolchain.py"):
+            (root / "Tools" / name).write_bytes(b"synthetic tool")
+        symbols, requests = {}, []
+
+        def evaluated(project, spec, profile, tools, *, artifacts, restore, properties):
+            selected = [p for p in properties if p.startswith("-p:CrossingFieldPressure=")]
+            requests.append(selected)
+            return dict(profile=dict(DefineConstants=symbols[selected[0]], TargetPath=str(artifacts / "CrossingServer")),
+                        files={})
+        ordinary, staged = "-p:CrossingFieldPressure=false", "-p:CrossingFieldPressure=true"
+        good = {ordinary: "TRACE;RELEASE", staged: "TRACE;RELEASE;CROSSING_FIELD_FIXTURE"}
+        self.enterContext(patch.object(managed.toolchain, "resolve",
+                                       return_value=dict(paths=dict(macos_sdk="sdk"), versions={})))
+        self.enterContext(patch.object(managed, "inputs", side_effect=evaluated))
+        # An inherited value cannot replace the explicit global property.
+        self.enterContext(patch.dict(os.environ, {"CrossingFieldPressure": "true"}))
+
+        layouts = [managed.host_layout(root, field_pressure=flag) for flag in (False, True)]
+        self.assertFalse(set(layouts[0]) & set(layouts[1]))
+        symbols.update(good)
+        records = []
+        for flag, (output, receipt, _, _) in zip((False, True), layouts):
+            source = managed.host_inputs(root, field_pressure=flag)[0]
+            self.assertEqual(requests[-1], [staged if flag else ordinary])
+            self.assertEqual(source.get("variant"), "field-pressure-staged" if flag else None)
+            binary = output / "CrossingServer"
+            binary.parent.mkdir(parents=True)
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_bytes(b"staged host" if flag else b"ordinary host")
+            binary.chmod(0o700)
+            receipt.write_text(json.dumps(dict(source=source, binary=watch.digest(binary))))
+            records.append((binary, receipt, binary.read_bytes(), receipt.read_bytes()))
+            managed.require_host(root, field_pressure=flag)
+        managed.require_host(root)  # The default is the ordinary host.
+
+        # Either host installed in the other's place, even with its own valid
+        # receipt, is stale. So is a changed binary under a matching receipt.
+        for flag in (False, True):
+            binary, receipt, data, proof = records[flag]
+            other = records[not flag]
+            for label, body, record in (("other host and receipt", other[2], other[3]), ("other host", other[2], proof)):
+                binary.write_bytes(body)
+                receipt.write_bytes(record)
+                with self.subTest(staged=flag, label=label), self.assertRaisesRegex(ValueError, "stale native host"):
+                    managed.require_host(root, field_pressure=flag)
+            binary.write_bytes(data)
+            receipt.write_bytes(proof)
+            managed.require_host(root, field_pressure=flag)
+
+        # A project that always defines the symbol, or never does, is refused
+        # at evaluation, before any receipt can be consulted or published.
+        for flag, key, wrong in ((False, ordinary, good[staged]), (True, staged, good[ordinary])):
+            symbols.update(good)
+            symbols[key] = wrong
+            with self.subTest(staged=flag, symbols=wrong), self.assertRaisesRegex(ValueError, "do not match the requested variant"):
+                managed.require_host(root, field_pressure=flag)
+        for bad in (0, 1, None, "true"):
+            with self.subTest(bad_variant=bad), self.assertRaisesRegex(ValueError, "explicit host variant"):
+                managed.host_layout(root, field_pressure=bad)
 
     def test_incomplete_gpu_coverage_and_transient_memory(self):
         result = watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
