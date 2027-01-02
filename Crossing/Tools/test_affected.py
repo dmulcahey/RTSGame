@@ -33,6 +33,31 @@ with patch.object(sys, "path", [str((ROOT / RELEASE).parent), *sys.path]):
 
 
 class Routing(unittest.TestCase):
+    def test_saved_disclosure_survey_routes_to_managed_and_editor_consumers(self):
+        providers = {key: dict(provider=kind) for key, kind in (
+            ("SYNTHETIC_INPUT", "managed"), ("scenario-examples", "examples"),
+            ("Tools/test_checks.py", "python"), ("ROSTER_COMBAT", "managed"),
+            ("ACTION_QUERY", "managed"))}
+        survey = workspace.SITUATIONS + "roster-combat-withdrawal-control/original.rcm"
+        plan = affected.selection([survey], {}, providers)
+        self.assertCountEqual(plan["checks"], providers.keys() - {"ACTION_QUERY"})
+        self.assertEqual(plan["followup"], [
+            "Run the affected Editor cases from Crossing: Tools/editor.sh pipeline test-role unity-editmode "
+            "Crossing.Editor.RidgePlantingTests.PlantingFollowsDisclosedDeposits "
+            "Crossing.Editor.RidgeSelectionTests.ResourceDisclosureDrivesAssaysAndOrders"])
+        self.assertEqual((plan["official"], plan["unclassified"]), ([], []))
+        other = affected.selection([workspace.SITUATIONS + "action-query-courier-0/original.rcm"], {}, providers)
+        self.assertCountEqual(other["checks"], providers.keys() - {"ROSTER_COMBAT"})
+        self.assertEqual(other["followup"], [])
+
+    def test_saved_disclosure_survey_refuses_an_unknown_editor_consumer(self):
+        inventory = json.loads(affected.scenario.scenario_source_index())
+        recipe = "roster-combat-withdrawal-control"
+        inventory["editorSituationConsumers"][recipe].append("Crossing.Editor.Missing.Disclosure")
+        with patch.object(affected.scenario, "scenario_source_index", return_value=json.dumps(inventory).encode()):
+            with self.assertRaisesRegex(ValueError, "invalid ordinary Editor consumer.*" + recipe):
+                affected.selection([workspace.SITUATIONS + recipe + "/original.rcm"], {}, {})
+
     def test_declared_changes_reach_the_actual_providers(self):
         inventory = checks.inventory({})
         watch_readers = {"Tools/test_watch.py", "Tools/test_watch_stops.py", "Tools/test_watch_graphics.py"}

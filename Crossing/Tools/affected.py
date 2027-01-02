@@ -116,6 +116,31 @@ def repository_key(provider):
     return provider if provider.startswith(SKILLS) else "Crossing/" + provider
 
 
+def situation_editor_followups(recipes, changed, catalogue_changed):
+    import editor_pipeline
+
+    inventory = json.loads(scenario.scenario_source_index(), object_pairs_hook=workspace.unique)
+    consumers = inventory.get("editorSituationConsumers", {})
+    if not isinstance(consumers, dict) or not consumers.keys() <= recipes:
+        raise ValueError("Unbound Editor saved situation inputs")
+    selected = consumers.keys() if catalogue_changed else consumers.keys() & changed
+    if not selected:
+        return []
+    cases, _ = editor_pipeline.editor_cases(PROJECT / "Tools/checkout_inventory.json")
+    roles = {}
+    for recipe in sorted(selected):
+        selectors = consumers[recipe]
+        if (not isinstance(selectors, list) or not selectors
+                or any(not isinstance(case, str) or case not in cases or not cases[case][3]
+                       for case in selectors)
+                or len(selectors) != len(set(selectors))):
+            raise ValueError(f"Missing or invalid ordinary Editor consumer for saved situation {recipe}")
+        for case in selectors:
+            roles.setdefault(cases[case][2], set()).add(case)
+    return ["Run the affected Editor cases from Crossing: Tools/editor.sh pipeline test-role "
+            + " ".join((role, *sorted(selectors))) for role, selectors in sorted(roles.items())]
+
+
 def owner(path):
     # Exact routes precede shared-boundary checks.
     if path.startswith(("Tests/Fixtures/Scenarios/", workspace.SITUATIONS.removeprefix("Crossing/"))):
@@ -266,11 +291,13 @@ def owner_checks(area, paths):
             readers = scenario.situation_catalogue(runtime=True)
             catalogue = Path(workspace.SITUATION_CATALOGUE).name
             ids = {path.partition("/")[0] for path in saved if path != catalogue}
-            unknown = ids.difference(recipe for group in readers.values() for recipe in group)
+            recipes = {recipe for group in readers.values() for recipe in group}
+            unknown = ids - recipes
             if unknown:
                 raise ValueError(f"Unbound saved situation inputs: {sorted(unknown)}")
-            required.update(case.partition(".")[0] for case, recipes in readers.items()
-                            if catalogue in saved or ids.intersection(recipes))
+            required.update(case.partition(".")[0] for case, group in readers.items()
+                            if catalogue in saved or ids.intersection(group))
+            needs.extend(situation_editor_followups(recipes, ids, catalogue in saved))
         if any(p.startswith("Tests/Fixtures/Scenarios/position-issue-authority/") for p in paths):
             required.update((EXAMPLES, "Tools/test_positions.py"))
     elif area == "position issue":

@@ -1611,10 +1611,17 @@ namespace Crossing.Editor
         // can be reassigned by the authoritative joint deployment search.
         internal static (Duel Game,Duel Other,RidgeMap Host) MatchedOpenings()
         {
-            var people=new RidgeRoster(
-                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human),
-                new RidgeParticipant(1,1,Side.FarShore,RidgeController.Computer));
-            var host=new RidgeDeployment(people,RidgeMap.Reference,RidgeConfig.Standard).Map;
+            // Reuse just the private survey from the archived, pre-order
+            // reference setup. Its validated proposals put the pickup beyond
+            // the delivery line. A live draw can instead require a side trip.
+            var path=System.IO.Path.Combine(Application.dataPath,"..","Tests","Fixtures",
+                "Situations","roster-combat-withdrawal-control","original.rcm");
+            var origin=RecordedMatch.Decode(System.IO.File.ReadAllBytes(path));
+            Check(!origin.Staged && origin.StartTick==0 && origin.EndTick==0 && origin.InputCount==0,
+                "The disclosure control must be a synthetic opening before orders.");
+            var host=origin.Fork(0,0).Deployment?.Map ??
+                throw new InvalidOperationException("The opening has no recorded deployment.");
+            Check(host.SameSurvey(RidgeMap.Reference),"The disclosure survey changed.");
             Duel Open(int draw)
             {
                 var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:host,deployments:draw);
@@ -1705,11 +1712,20 @@ namespace Crossing.Editor
                 Check(rejected,"Stale empty bounds skipped a newly learned loading face.");
             }
             var hq=new RidgeSite(RidgeHomestead.FoundingHQ(seen,1)!);
+            var pickup=ground.PickupAt(rival,RidgeLayout.SlotCount/2);
+            int side=Math.Sign(ground.Site(rival).Y-hq.Y);
+            var drop=hq.Delivery(RidgeLayout.SlotCount/2,side<0);
+            Check(hq.Heading==0 && (hq.X,hq.Y)==ground.Pad(east.HomePad) &&
+                (pickup.Y-drop.Y)*side>0,"The disclosed control needs an outward service lane.");
             var visible=new RidgePlanting.TreePlate(ground,hq).Bay;
-            Check(visible.Run>0 && visible.Source==rival &&
-                new RidgePlanting.TreePlate(hidden.DepositGround(),hq).Bay.Run==0 &&
-                ValleyTerrain.SeamBeds(hidden).SequenceEqual(beds),
-                "A retained planting reader acquired a future road or lost its original understory.");
+            Check(visible.Run>0 && visible.Source==rival,"Missing disclosed headquarters lane.");
+            Check(new RidgePlanting.TreePlate(hidden.DepositGround(),hq).Bay.Run==0,
+                "A retained planting reader acquired a future road.");
+            Check(ValleyTerrain.SeamBeds(hidden).SequenceEqual(beds),
+                "A retained planting reader lost its original understory.");
+            var turned=new RidgeSite(hq.Id,hq.Seat,hq.Kind,hq.X,hq.Y,900,hq.Scale);
+            Check(new RidgePlanting.TreePlate(ground,turned).Bay.Run==0,
+                "Disclosed ore created a straight road on a turned headquarters.");
             CheckParcelDisclosure(hidden,twin.Layout,known,dated.Layout,rival);
         }
 
