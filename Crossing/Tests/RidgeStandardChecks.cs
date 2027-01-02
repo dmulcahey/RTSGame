@@ -501,17 +501,56 @@ namespace Crossing
             }
         }
 
-        private static void FoundingTrips(RidgeMap survey)
+        private static (RidgeMap Ground,string RowsHash) StandardFoundingOrigin()
         {
-            int offAxis=0,deliveries=0,sameSide=0;
-            var host=survey.WithPrivateDeposits();
+            var ground=Scenario.Situation.DepositSurvey(RidgeMap.Reference,"standard-first-return-origin",
+                "STANDARD.DuelChecks.StandardChecks/first-return",out var source);
+            Require(source.GetProperty("PhysicalRevision").GetString()==ground.Scale.PhysicalRevision &&
+                source.GetProperty("RulesDigest").GetString()==RidgeConfig.Standard.Digest,
+                "Standard first-return origin changed physical profile or rules.");
+            return (ground,source.GetProperty("DepositRowsSha256").GetString()!);
+        }
+
+        private static int VisitStandardFoundingRequests(RidgeMap survey,Func<int,int[]> resolve)
+        {
             var reached=new HashSet<int>();
-            var games=new List<int[]>();
             for(int draw=0;draw<survey.PairedDrawCount;draw++)
             {
                 var request=survey.PairedHomes(draw);
                 if(reached.Contains(request.First) && reached.Contains(request.Second)) continue;
-                var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:host,deployments:draw);
+                foreach(int home in resolve(draw)) reached.Add(home);
+            }
+            return reached.Count;
+        }
+
+        private static object StandardFoundingMembership(RidgeMap survey,string rowsHash,List<int[]> games) =>
+            new { Survey=survey.SurveyStamp.ToString("X16"), Scale=survey.Scale.PhysicalRevision,
+                Capacity=survey.Scale.Profile.Identity, Rules=RidgeConfig.Standard.Digest,
+                DepositRowsSha256=rowsHash, Homes=survey.Homelands.ToArray(), Games=games };
+
+        internal static object StandardFoundingCensus()
+        {
+            var survey=RidgeMap.Reference;
+            var origin=StandardFoundingOrigin();
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            var games=new List<int[]>();
+            VisitStandardFoundingRequests(survey,draw=>
+            {
+                var placement=RidgeDeployment.CreatePair(roster,origin.Ground,RidgeConfig.Standard,draw);
+                var homes=new[]{placement[0].Pad,placement[1].Pad};
+                games.Add(new[]{draw,placement.AssignedDraw,homes[0],homes[1]});
+                return homes;
+            });
+            return StandardFoundingMembership(survey,origin.RowsHash,games);
+        }
+
+        private static void FoundingTrips(RidgeMap survey,(RidgeMap Ground,string RowsHash) origin)
+        {
+            int offAxis=0,deliveries=0,sameSide=0;
+            var games=new List<int[]>();
+            int districts=VisitStandardFoundingRequests(survey,draw=>
+            {
+                var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:origin.Ground,deployments:draw);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Opening delivery readiness");
                 offAxis+=CheckFirstLoads(d,null,$"{survey.Code} requested {draw} assigned {d.Deployment!.AssignedDraw}");
                 // Observe the old centreline only after both real loads
@@ -520,14 +559,13 @@ namespace Crossing
                 int secondX=d.Deployment!.Home(1).Site.X-OriginX;
                 if((long)firstX*secondX>0) sameSide++;
                 var homes=new[]{d.View(0).HomePad,d.View(1).HomePad};
-                foreach(int home in homes) reached.Add(home);
                 games.Add(new[]{draw,d.StartDraw,homes[0],homes[1]});
                 deliveries+=d.SeatCount;
-            }
+                return homes;
+            });
             Require(offAxis>0,$"{survey.Code} missing a delivered off-axis starting deposit");
-            ReportStandardOpening("returns",new { Survey=survey.SurveyStamp.ToString("X16"),
-                Homes=survey.Homelands.ToArray(), Games=games });
-            Console.WriteLine($"PASS {survey.Code} founding deliveries={deliveries} districts={reached.Count} offAxis={offAxis} sameSidePairs={sameSide}");
+            ReportStandardOpening("returns",StandardFoundingMembership(survey,origin.RowsHash,games));
+            Console.WriteLine($"PASS {survey.Code} founding deliveries={deliveries} districts={districts} offAxis={offAxis} sameSidePairs={sameSide}");
         }
 
         // Wire identity describes the inputs. Compare the actual output
@@ -692,7 +730,7 @@ namespace Crossing
                 CheckSurveySegments(closed,detour,from,target,Hull.Scout,label+" recovery ");
         }
 
-        private static void Survey(int count)
+        private static void Survey(int count,(RidgeMap Ground,string RowsHash) foundingOrigin)
         {
             Require(RidgeMap.Reference.Playable(),"reference");
             int paths=0, bytes=0;
@@ -741,7 +779,7 @@ namespace Crossing
                 if(seed==0)
                 {
                     Require(curved,$"{m.Code} missing an actual route around a closed HQ face");
-                    Scenario.Probe(()=>FoundingTrips(m),"FoundingTrips");
+                    Scenario.Probe(()=>FoundingTrips(m,foundingOrigin),"FoundingTrips");
                 }
                 if(seed<8) privacy.Add(m);
                 if(seed+1==Math.Min(count,8))
@@ -1425,6 +1463,7 @@ namespace Crossing
 
         internal static void StandardChecks()
         {
+            var foundingOrigin=StandardFoundingOrigin();
             Scenario.Probe(LiveEconomy);
             const int scaleSeed=613;
             var compact=RidgeMap.Generate(scaleSeed,true);
@@ -1433,7 +1472,7 @@ namespace Crossing
                 Enumerable.Range(1,RidgeMap.Fields-1).Any(i=>compact[i]!=0),"mismatched scale survey");
             Console.WriteLine($"SCALE matched public survey seed={scaleSeed} except offset");
             Scenario.Probe(CheckAllDoctrines);
-            Survey(StandardSurveyCount);
+            Survey(StandardSurveyCount,foundingOrigin);
             foreach(var map in new[]{compact,full})
             {
                 var covered=new HashSet<int>();

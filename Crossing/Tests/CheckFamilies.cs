@@ -732,6 +732,8 @@ internal static partial class Checks
         Survey(613, compact: false, profile: null);
         Scenario.ObserveDirectOutcome("CHECK_PARTITION", "opening-census/standard",
             new { Seeds = DuelChecks.StandardSurveyCount });
+        Scenario.ObserveDirectOutcome("CHECK_PARTITION", "opening-census/standard-first-returns",
+            DuelChecks.StandardFoundingCensus());
     }
     private const int OpeningBatchLimit = 8;
 

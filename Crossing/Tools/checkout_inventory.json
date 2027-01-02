@@ -38,6 +38,8 @@
     }
   },
   "scenarioInputs": {
+    "CHECK_PARTITION.Checks.CheckOpeningPartition": {"standard-first-return-origin": ["deposits.json"]},
+    "STANDARD.DuelChecks.StandardChecks": {"standard-first-return-origin": ["deposits.json"]},
     "DUEL_MANAGED.DelegatedSupply": {"delegated-supply-seat-0": ["deposits.json"], "delegated-supply-seat-1": ["deposits.json"]},
     "RIDGE_MANAGED.DuelChecks.DelegatedSupply": {"delegated-supply-seat-0": ["deposits.json"], "delegated-supply-seat-1": ["deposits.json"]},
     "RIDGE_FOCUS.DuelChecks.RidgeFocus": {"mixed-passage-seat-0": ["deposits.json"], "mixed-passage-seat-1": ["deposits.json"], "delegated-supply-seat-0": ["deposits.json"], "delegated-supply-seat-1": ["deposits.json"]},

@@ -1773,6 +1773,57 @@ def opening_members(partition, boards):
     return required
 
 
+STANDARD_FIRST_RETURN = "case:r55/standard/0/first-return"
+
+
+def standard_first_return_authority():
+    path = workspace.input_path(ROOT, "Crossing/Tests/Fixtures/Scenarios/standard-first-return-origin/deposits.json")
+    source = record(path)
+    authority_fields = {"SurveyStamp": "[0-9A-F]{16}", "PhysicalRevision": "[0-9A-F]{64}",
+                        "RulesDigest": "[0-9A-F]{8}"}
+    workspace.require(type(source) is dict and type(source.get("Version")) is int and source["Version"] == 1
+                      and source.get("Origin") == "simulator-generated"
+                      and source.get("Case") == "STANDARD.DuelChecks.StandardChecks/first-return"
+                      and type(source.get("Seed")) is int and source["Seed"] == 0
+                      and all(type(source.get(field)) is str and re.fullmatch(pattern, source[field])
+                              for field, pattern in authority_fields.items())
+                      and workspace.is_digest(source.get("DepositRowsSha256")),
+                      "Invalid sealed Standard first-return origin")
+    return dict(Survey=source["SurveyStamp"], Scale=source["PhysicalRevision"], Rules=source["RulesDigest"],
+                DepositRowsSha256=source["DepositRowsSha256"])
+
+
+def standard_first_return_members(returns):
+    fields = {"Survey", "Scale", "Capacity", "Rules", "DepositRowsSha256", "Homes", "Games"}
+    workspace.require(type(returns) is dict and returns.keys() == fields
+                      and type(returns["Capacity"]) is str and re.fullmatch("capacity/[A-Za-z0-9/]+", returns["Capacity"])
+                      and type(returns["Games"]) is list and all(isinstance(game, list) and len(game) == 4
+                          and all(type(value) is int and value >= 0 for value in game) for game in returns["Games"]),
+                      "Invalid Standard first-return membership")
+    workspace.require(all(returns[key] == value for key, value in standard_first_return_authority().items()),
+                      "Changed sealed Standard first-return origin")
+    homes = returns["Homes"]
+    seen, instances = set(), {}
+    games = iter(returns["Games"])
+    for draw, requested in enumerate(standard_pairs(homes)):
+        if seen.issuperset(requested):
+            continue
+        game = next(games, None)
+        workspace.require(game is not None and game[0] == draw and game[1] < len(homes) * (len(homes) - 1),
+                          "Missing or changed Standard paired first return")
+        first, second = divmod(game[1], len(homes) - 1)
+        workspace.require(game[2:] == [homes[first], homes[second + (second >= first)]],
+                          "Standard first return changed the assigned homes")
+        seen.update(game[2:])
+        instances[f"{STANDARD_FIRST_RETURN}/request-{draw}"] = dict(
+            template=STANDARD_FIRST_RETURN, classification="eligible-candidate",
+            survey=returns["Survey"], assigned=game[1])
+        if len(seen) == len(homes):
+            break
+    workspace.require(next(games, None) is None, "Extra or duplicated Standard paired first return")
+    return instances
+
+
 def opening_census(observations):
     """Bind compiled public cases to the original independent templates, without running held tests."""
     coverage = opening_inventory(record(ROOT / CATALOGUE), scenario.OPENING_SUITES | {"STANDARD"})
@@ -1785,6 +1836,7 @@ def opening_census(observations):
     seeds = rows.pop("opening-census/standard", {})
     workspace.require(seeds.keys() == {"Seeds"} and type(seeds["Seeds"]) is int and seeds["Seeds"] > 0, reason)
     boards, scouts = {}, {}
+    reference = None
     for board in sorted(profiles | {"613C", "613W"}):
         row = rows.pop("opening-census/survey/" + board, {})
         workspace.require(row.keys() == {"Board", "Seed", "Compact", "Draws", "Homes", "Survey", "Scale",
@@ -1801,6 +1853,8 @@ def opening_census(observations):
                           and re.fullmatch("[0-9A-F]{64}", row["Scale"])
                           and re.fullmatch("capacity/[A-Za-z0-9/]+", row["Capacity"])
                           and re.fullmatch("[0-9A-F]{8}", row["Rules"]), reason)
+        if board == "0W":
+            reference = row
         if board in profiles:
             boards[board] = {key.lower(): row[key] for key in ("Draws", "Survey", "Scale", "Capacity", "Rules")}
         else:
@@ -1810,6 +1864,11 @@ def opening_census(observations):
         name = "OpeningDeliveries." + identity.removeprefix("case:r55/").replace("/", ".")
         workspace.require(rows.pop("opening-census/ticket/" + name, None) ==
                           {"Selector": "SCALE_OPENING." + name, "Board": identity.split("/")[2]}, reason)
+    returns = rows.pop("opening-census/standard-first-returns", {})
+    workspace.require(type(returns) is dict and reference is not None and returns
+                      and all(returns.get(key) == reference[key] for key in ("Survey", "Scale", "Capacity", "Rules", "Homes")),
+                      "Missing or substituted Standard first-return opening census")
+    first_returns = standard_first_return_members(returns)
     workspace.require(not rows, reason)
     attach_opening_profiles(coverage, boards)
     membership = coverage["membership"]
@@ -1827,7 +1886,11 @@ def opening_census(observations):
         for draw, seat in standard_scout_requests(row["Homes"]):
             key = f"case:r55/standard/{board}/request-{draw}/seat-{seat}"
             instances[key] = dict(template=travel, classification="eligible-candidate", survey=row["Survey"])
-    membership["pendingTemplates"] = sorted(set(membership["pendingTemplates"]) - partition - {privacy, travel})
+    instances.update(first_returns)
+    coverage["standardFirstReturns"] = returns
+    membership["pendingTemplates"] = sorted(set(membership["pendingTemplates"]) - partition
+                                           - {privacy, travel, STANDARD_FIRST_RETURN})
+    coverage["allDueResolved"] = not membership["pendingTemplates"]
     return coverage
 
 
@@ -1850,10 +1913,12 @@ def attach_standard_openings(coverage, log):
     workspace.require(len(records["seeds"]) == len(records["returns"]) == 1 and len(records["travel"]) == 2,
                       "Missing or duplicate Standard opening membership")
     expected = coverage["membership"]
-    instances = {}
-    templates = ("case:r55/standard/0/first-return", "case:r55/standard/seed-{s}/privacy-seat-{n}",
+    templates = (STANDARD_FIRST_RETURN, "case:r55/standard/seed-{s}/privacy-seat-{n}",
                  "case:r55/standard/613{W,C}/request-{d}/seat-{n}")
-    workspace.require(set(templates) <= set(expected["pendingTemplates"]), "Repeated or unowned Standard opening membership")
+    prospective = coverage.get("standardFirstReturns")
+    workspace.require(coverage["standardEconomy"]["state"] == "official-held"
+                      and (prospective is not None or set(templates) <= set(expected["pendingTemplates"])),
+                      "Repeated or unowned Standard opening membership")
 
     def stamp(value):
         return type(value) is str and re.fullmatch(r"[A-F0-9]{16}", value) and int(value, 16) > 0
@@ -1866,27 +1931,9 @@ def attach_standard_openings(coverage, log):
     workspace.require(set(seeds) == {"Count"} and type(seeds["Count"]) is int and seeds["Count"] > 0,
                       "Invalid Standard seed count")
     returns, = records["returns"]
-    workspace.require(set(returns) == {"Survey", "Homes", "Games"} and stamp(returns["Survey"])
-                      and whole_numbers(returns["Games"], 4), "Invalid Standard first-return membership")
-    homes = returns["Homes"]
-    offered = standard_pairs(homes)
-    seen = set()
-    games = iter(returns["Games"])
-    for draw, requested in enumerate(offered):
-        if seen.issuperset(requested):
-            continue
-        game = next(games, None)
-        workspace.require(game is not None and game[0] == draw and game[1] < len(homes) * (len(homes) - 1),
-                          "Missing or changed Standard paired first return")
-        first, second = divmod(game[1], len(homes) - 1)
-        workspace.require(game[2:] == [homes[first], homes[second + (second >= first)]],
-                          "Standard first return changed the assigned homes")
-        seen.update(game[2:])
-        instances[f"{templates[0]}/request-{draw}"] = dict(
-            template=templates[0], classification="eligible-candidate", survey=returns["Survey"], assigned=game[1])
-        if len(seen) == len(homes):
-            break
-    workspace.require(next(games, None) is None, "Extra or duplicated Standard paired first return")
+    instances = standard_first_return_members(returns)
+    workspace.require(prospective is None or prospective == returns,
+                      "Standard first returns differ from the prospective census")
 
     privacy = records["privacy"]
     workspace.require(len(privacy) == min(seeds["Count"], 8), "Incomplete Standard privacy seeds")
@@ -1913,7 +1960,14 @@ def attach_standard_openings(coverage, log):
         for draw, seat in required:
             identity = f"case:r55/standard/{row['Board']}/request-{draw}/seat-{seat}"
             instances[identity] = dict(template=templates[2], classification="eligible-candidate", survey=row["Survey"])
-    workspace.require(instances.keys().isdisjoint(expected["instances"]), "Duplicate Standard opening case")
+    if prospective is None:
+        workspace.require(instances.keys().isdisjoint(expected["instances"]), "Duplicate Standard opening case")
+    else:
+        census = {key: value for key, value in expected["instances"].items() if value["template"] in templates}
+        workspace.require(instances.keys() == census.keys()
+                          and all(all(instances[key].get(field) == value for field, value in row.items())
+                                  for key, row in census.items()),
+                          "Standard original membership differs from the prospective census")
     expected["instances"].update(instances)
     expected["pendingTemplates"] = sorted(set(expected["pendingTemplates"]) - set(templates))
     coverage["standardEconomy"]["state"] = "recorded"

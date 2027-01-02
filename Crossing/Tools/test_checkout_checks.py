@@ -2604,18 +2604,34 @@ class Dispatch(unittest.TestCase):
                     Survey="A" * 16, Scale="B" * 64, Capacity="capacity/1/128/64/128/64",
                     Rules="1A87CBB6", Profile=None if seed == 613 else profile)))
 
-        def census(records):
+        frozen = dict(Survey="A" * 16, Scale="B" * 64, Rules="1A87CBB6", DepositRowsSha256="e" * 64)
+        returns = ("opening-census/standard-first-returns",
+                   dict(**frozen, Capacity="capacity/1/128/64/128/64", Homes=[0, 30], Games=[[0, 0, 0, 30]]))
+
+        def census(records, origin=returns):
             end = ("case-complete", dict(Owner=owner, Passed=True))
-            result = verify_direct_outcomes("CHECK_PARTITION", [owner], [*records, standard, end])
+            with patch.object(checkout, "standard_first_return_authority", return_value=frozen):
+                result = verify_direct_outcomes("CHECK_PARTITION", [owner], [*records, standard, origin, end])
             self.assertEqual(result["owners"], (owner,))
             return result["openingCoverage"]
 
         queried = census(reversed(rows))
-        self.assertEqual(len(queried["membership"]["instances"]), 4 + 26 + 24 + 16 + 4)
-        self.assertEqual(queried["membership"]["pendingTemplates"], ["case:r55/standard/0/first-return"])
+        self.assertEqual(len(queried["membership"]["instances"]), 4 + 26 + 24 + 16 + 4 + 1)
+        self.assertEqual(queried["membership"]["pendingTemplates"], [])
         self.assertIsNone(queried["executedPartition"])
-        self.assertFalse(queried["allDueResolved"])
+        self.assertTrue(queried["allDueResolved"])
+        self.assertEqual(queried["standardEconomy"]["state"], "official-held")
+        self.assertEqual(queried["standardFirstReturns"], returns[1])
         self.assertNotIn("freshTimings", queried)
+        for field, value, reason in (("DepositRowsSha256", "f" * 64, "sealed Standard first-return origin"),
+                                     ("Homes", [30, 0], "first-return opening census"),
+                                     ("Games", [[0, 1, 0, 30]], "changed the assigned homes"),
+                                     ("Games", [[0, 0, 0, 30], [0, 0, 0, 30]], "duplicated Standard paired"),
+                                     ("Games", [], "Missing or changed Standard paired")):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, reason):
+                census(rows, (returns[0], dict(returns[1], **{field: value})))
+        with self.assertRaisesRegex(ValueError, "first-return opening census"):
+            census(rows, ("irrelevant", returns[1]))
         for invalid in (rows[1:], rows + [rows[-1]], rows[:-1],
                         [(rows[0][0], dict(rows[0][1], Board="615W")), *rows[1:]],
                         [*rows[:-1], (rows[-1][0], dict(rows[-1][1], Draws=6))]):
@@ -2790,9 +2806,11 @@ class Dispatch(unittest.TestCase):
 
         survey = "A" * 16
         homes = [3, 11, 24]
+        frozen = dict(Survey=survey, Scale="B" * 64, Rules="1A87CBB6", DepositRowsSha256="a" * 64)
         report = [
             ("seeds", dict(Count=2)),
-            ("returns", dict(Survey=survey, Homes=homes, Games=[[0, 1, 3, 24], [2, 2, 11, 3]])),
+            ("returns", dict(**frozen, Capacity="capacity/1/128/64/128/64",
+                             Homes=homes, Games=[[0, 1, 3, 24], [2, 2, 11, 3]])),
             ("privacy", dict(Seed=0, Survey=survey, Draws=6, Seats=2, Compared=12)),
             ("privacy", dict(Seed=1, Survey=survey, Draws=6, Seats=2, Compared=12)),
             *(("travel", dict(Board=width, Survey=survey, Homes=homes,
@@ -2802,10 +2820,11 @@ class Dispatch(unittest.TestCase):
 
         economy = "RECORDED LiveEconomy 3 verified, 2 staged\n"
 
-        def attach(rows, economy_line=economy):
+        def attach(rows, economy_line=economy, *, starting=staged):
             standard.write_text(economy_line + "".join(f"OPENING STANDARD {name} {json.dumps(facts)}\n"
                                                        for name, facts in rows))
-            return checkout.attach_standard_openings(deepcopy(staged), standard)
+            with patch.object(checkout, "standard_first_return_authority", return_value=frozen):
+                return checkout.attach_standard_openings(deepcopy(starting), standard)
 
         good = attach(report)
         self.assertEqual(good["standardEconomy"], dict(root=checkout.STANDARD_LIVE_ECONOMY[0],
@@ -2823,6 +2842,30 @@ class Dispatch(unittest.TestCase):
         })
         self.assertEqual(good["templates"], staged["templates"])
         self.assertFalse(good["allDueResolved"])
+
+        prospective = deepcopy(good)
+        prospective["standardEconomy"]["state"] = "official-held"
+        prospective["standardFirstReturns"] = report[1][1]
+        for key, member in prospective["membership"]["instances"].items():
+            if key.startswith("case:r55/standard/seed-"):
+                member.pop("survey")
+        confirmed = attach([report[1], report[0], *report[2:]], starting=prospective)
+        self.assertEqual(confirmed["membership"], good["membership"])
+        self.assertEqual(confirmed["standardEconomy"]["state"], "recorded")
+        for field, value, reason in (
+                ("DepositRowsSha256", "b" * 64, "sealed Standard first-return origin"),
+                ("Games", [[0, 0, 3, 11], [1, 1, 3, 24]], "differ from the prospective census"),
+                ("Capacity", "capacity/2/128/64/128/64", "differ from the prospective census")):
+            altered = deepcopy(report)
+            altered[1][1][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                attach(altered, starting=prospective)
+        altered = deepcopy(report)
+        altered[-1][1]["Survey"] = "B" * 16
+        with self.assertRaisesRegex(ValueError, "membership differs from the prospective census"):
+            attach(altered, starting=prospective)
+        with self.assertRaisesRegex(ValueError, "Repeated or unowned"):
+            attach(report, starting=confirmed)
         remaining_profiles = {name.split("/")[2]: dict(row) for name in good["membership"]["pendingTemplates"]
                               if name.startswith("case:r55/profile/")}
         closed = checkout.attach_opening_profiles(deepcopy(good), remaining_profiles)
