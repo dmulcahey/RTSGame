@@ -48,7 +48,7 @@ namespace Crossing
                 // Reach a real shoal far enough for its survey to go stale
                 // on return. Leave the actual launch corridor unoccupied.
                 var source=Enumerable.Range(map.DrySites,map.SiteTotal-map.DrySites)
-                    .Where(i=>map.WetNode(i) && map.Active(config,i) && map.Site(i).Seat==dock.Region)
+                    .Where(i=>map.WetNode(i) && map.Active(config,i) && map.Site(i).Bank==dock.Region)
                     .Select(i=>(i,p:map.Site(i))).OrderBy(o=>CrossingGap(dock.Exit,(o.p.X,o.p.Y)));
                 foreach(var (id,p) in source)
                 {

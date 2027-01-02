@@ -558,7 +558,7 @@ namespace Crossing
 
         // A prospect is a public search tile, never a deposit or a hit target.
         // Discard it on discovery, including a dated or depleted reading.
-        internal static bool InsetDeposit(DuelView view,int id,out (int Seat,int Type,int X,int Y) site) =>
+        internal static bool InsetDeposit(DuelView view,int id,out (int Bank,int Type,int X,int Y) site) =>
             RidgeSelection.KnownPosition(view,id,out site) && view.Remaining[id]!=0;
 
         internal static bool InsetProspect(DuelView view,int id,Rect box,out Vector2 point)

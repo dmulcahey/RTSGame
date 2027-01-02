@@ -437,8 +437,7 @@ namespace Crossing
             ShoreSite Harbor()
             {
                 var home=first.Pad(first.PairedHomes(0).First);
-                for(int section=0;section<RidgeMap.Banks;section++)
-                foreach (var p in first.Coast.Beaches(section,home.X,home.Y,true))
+                foreach (var p in first.Coast.Beaches(home.X,home.Y,true).Where(p=>p.Region<RidgeMap.Banks))
                 {
                     int heading=(p.Heading+73)%RidgeHeading.Turn;
                     if (first.Coast.TryDock(p.X,p.Y,out var site,heading:heading) &&
@@ -483,7 +482,7 @@ namespace Crossing
             {
                 var scale=map.Scale;
                 bool edited=scale.PhysicalRevision==b.PhysicalRevision;
-                Require(map.Coast.Beaches(0,anchor.X,anchor.Y,true).Any(p=>p.Scale==scale && p.X==anchor.X && p.Y==anchor.Y),
+                Require(map.Coast.Beaches(anchor.X,anchor.Y,true).Any(p=>p.Region==0 && p.Scale==scale && p.X==anchor.X && p.Y==anchor.Y),
                     "Shore sample lost its local dimensions");
                 var site=RidgeSiting.Site(map,0,0,Hull.Dock,anchor.X,anchor.Y,anchor.Heading);
                 Require(site.Scale==scale && RidgeSiting.TryShore(map,site,out var shore) &&

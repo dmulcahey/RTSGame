@@ -988,12 +988,8 @@ namespace Crossing.Editor
             }
             bool Search()
             {
-                for(int region=0;region<RidgeMap.Banks;region++)
-                {
-                    if(bank.HasValue && bank.Value!=region) continue;
-                    foreach(var p in coast.Beaches(region,home.X,home.Y,true))
-                        if(Offer(p.X,p.Y,region,0)) return true;
-                }
+                foreach(var p in coast.Beaches(home.X,home.Y,true))
+                    if(Offer(p.X,p.Y,p.Region,0)) return true;
                 int margin=coast.DockFrontHalf;
                 const int step=RidgeMap.ReliefPitch/2;
                 foreach(var edge in coast.Shores)

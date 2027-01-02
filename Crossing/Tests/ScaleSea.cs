@@ -153,7 +153,7 @@ namespace Crossing
         // The survey partitions the shoreline for lookup. Both crews can
         // reach either section, including when their starting roles swap.
         private static ShoreSite[] MainlandShores(RidgeCoast coast,Contact home,bool dock) =>
-            Enumerable.Range(0,RidgeMap.Banks).SelectMany(i=>coast.Beaches(i,home.X,home.Y,dock))
+            coast.Beaches(home.X,home.Y,dock).Where(p=>p.Region<RidgeMap.Banks)
                 .OrderBy(s=>(long)(s.X-home.X)*(s.X-home.X)+(long)(s.Y-home.Y)*(s.Y-home.Y)).ToArray();
 
         private static void ClosedDock(RidgeMap chart,int seat)
@@ -309,11 +309,15 @@ namespace Crossing
                 var coast=map.Coast;
                 var origin=Own(d,seat,Hull.Base);
                 var starts=MainlandShores(coast,origin,dock:false);
-                var targets=kind==Hull.Scout
-                    ? coast.Cuts.ToArray().Select(c=>c.Region).Concat(coast.Shores.ToArray().Select(s=>s.Region))
+                var targets=starts.AsEnumerable();
+                if(kind==Hull.Scout)
+                {
+                    var lips=coast.Beaches(origin.X,origin.Y,dock:false);
+                    targets=coast.Cuts.ToArray().Select(c=>c.Region)
+                        .Concat(coast.Shores.ToArray().Select(s=>s.Region))
                         .Where(r=>r>=RidgeMap.Banks).Distinct()
-                        .SelectMany(r=>coast.Beaches(r,origin.X,origin.Y,dock:false))
-                    : starts;
+                        .SelectMany(r=>lips.Where(p=>p.Region==r));
+                }
                 var landing=targets.Where(Receive).ToArray();
                 long min=(long)map.Marine.Separation*map.Marine.Separation;
                 var choices=from a in starts

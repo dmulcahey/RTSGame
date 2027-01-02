@@ -794,7 +794,9 @@ namespace Crossing
             // outside it, using the matching physical shore normal.
             (ShoreSite lip,RidgeSite valid,RidgeSite refused) Mainland()
             {
-                foreach(var p in sea.Beaches(seat,OriginX,sea.Top,true).OrderBy(s=>s.Y))
+                var hand=Own(game,seat,Hull.Worker);
+                foreach(var p in sea.Beaches(OriginX,sea.Top,true)
+                    .Where(p=>!sea.Disconnected(hand.X,hand.Y,p.Service.X,p.Service.Y)).OrderBy(p=>p.Y))
                 {
                     RidgeSite Lot(int distance)
                     {
@@ -913,10 +915,14 @@ namespace Crossing
             var island=Lot(inputs.Island);
             var lot=(site.X,site.Y);
             var pointer=(X:inputs.PointerX,Y:inputs.PointerY);
-            Require(coast.Beaches(seat,OriginX,coast.Top,true).Any(shore=>
+            var candidates=coast.Beaches(OriginX,coast.Top,true);
+            int sourceIndex=candidates.FindIndex(shore=>
                 (shore.X,shore.Y,shore.Heading)==(coastLot.X,coastLot.Y,coastLot.Heading) &&
                 (shore.DX,shore.DY)==(inputs.BeachDx,inputs.BeachDy) &&
-                shore.Pier.DryLength==inputs.DryLength && shore.At(inputs.DryLength-1)==pointer),
+                shore.Pier.DryLength==inputs.DryLength && shore.At(inputs.DryLength-1)==pointer);
+            Require(sourceIndex>=0,map.Code+" restored source beach, pier or snap pointer changed");
+            var source=candidates[sourceIndex];
+            Require(!coast.Disconnected(hand.X,hand.Y,source.Service.X,source.Service.Y),
                 map.Code+" restored source beach, pier or snap pointer changed");
             Require(At(hand,site.Approach(0)) && v.Stock==cfg.StartAlloy && hand.FoundationId==0 &&
                 !hand.Placement && Math.Abs(site.X-bad.X)+Math.Abs(site.Y-bad.Y)==1 &&
@@ -956,7 +962,7 @@ namespace Crossing
             Require(game.View(seat).Stock==v.Stock && hidden.SequenceEqual(SeatPacket(game.View(1-seat))),
                 map.Code+" repeated stop paid twice or disclosed the island reservation");
             Require(v.Layout.Coast!.TryDock(pointer.X,pointer.Y,out var dock,inputs.DryLength) &&
-                dock.Region==seat && dock.Heading==coastLot.Heading &&
+                dock.Region==source.Region && dock.Heading==coastLot.Heading &&
                 v.Layout.Coast.TryDock(dock.X,dock.Y,out _,0,dock.Heading) &&
                 !v.Layout.Coast.TryDock(pointer.X,pointer.Y,out _,0,dock.Heading) &&
                 !game.Apply(seat,new Directive(Maneuver.PlaceDock,id,pointer.X,pointer.Y,dock.Heading)) &&

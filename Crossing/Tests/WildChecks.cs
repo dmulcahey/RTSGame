@@ -35,7 +35,7 @@ namespace Crossing
                 var seam=map.Site(node);
                 var home=map.Pad(pad);
                 Require(starts.Add(node) && HomelandIndex(pad)==slot && map.AcceptsHome(pad) &&
-                    node==expectedNode && seam.Type==0 && seam.Seat==group && map.Active(cfg,node) &&
+                    node==expectedNode && seam.Type==0 && seam.Bank==group && map.Active(cfg,node) &&
                     map.Shares(node)==1 && map.ReserveBase(node)==node &&
                     map.Deposit(cfg,node,RidgeCapacity.Participants)==cfg.Deposit(group*3),
                     $"{label} lost opening {slot} or changed its grant at {node}");
@@ -59,7 +59,7 @@ namespace Crossing
                 if(water)
                 {
                     int j=i-map.DrySites;
-                    Require(p.Seat==j%RidgeMap.Banks && p.Type==3 && (p.X,p.Y)==coast.Shoals[j] &&
+                    Require(p.Bank==j%RidgeMap.Banks && p.Type==3 && (p.X,p.Y)==coast.Shoals[j] &&
                         amount==ExpectedShoal(cfg) && coast.Navigable(p.X,p.Y) && coast.Depth(p.X,p.Y)>=RidgeCoast.Draft,
                         $"{label} unavailable shoal {j}");
                     continue;
@@ -73,7 +73,7 @@ namespace Crossing
                 {
                     int j=i-inland, local=j%RidgeCoast.SeamCount;
                     int bank=local/2, material=local%2;
-                    Require(p.Seat==bank && p.Type==3+material &&
+                    Require(p.Bank==bank && p.Type==3+material &&
                         (p.X,p.Y)==coast.Seams[j-local+material*RidgeMap.Banks+bank] &&
                         amount==ExpectedShore(cfg,material==1),
                         $"{label} landed seam {j} missing or assigned to the wrong tray");
@@ -81,7 +81,7 @@ namespace Crossing
                 }
                 int basis=i<founding ? i : Mine(0)+(i-founding)%4;
                 int shares=basis>=Mine(0) && basis<=Mine(1)+1 ? pairs+1 : 1;
-                int total=p.Type==0 ? cfg.Deposit(p.Seat*3) :
+                int total=p.Type==0 ? cfg.Deposit(p.Bank*3) :
                     ExpectedExpansion(cfg,IsRare(p.Type),cfg.Deposit(basis),RidgeCapacity.PairedSeats);
                 Require(map.ReserveBase(i)==basis && map.Shares(i)==shares &&
                     amount==total/shares+(i==basis ? total%shares : 0),$"{label} deposit {i} changed reserve split");
@@ -90,7 +90,7 @@ namespace Crossing
             for(int i=0;i<held.Length;i++)
             {
                 var type=map.Site(i).Type;
-                int total=type==0 ? cfg.Deposit(map.Site(i).Seat*3) :
+                int total=type==0 ? cfg.Deposit(map.Site(i).Bank*3) :
                     ExpectedExpansion(cfg,IsRare(type),cfg.Deposit(i),RidgeCapacity.PairedSeats);
                 Require(held[i]==total,$"{label} inland stock changed for {i}");
             }

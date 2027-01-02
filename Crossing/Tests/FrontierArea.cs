@@ -373,7 +373,7 @@ namespace Crossing
                 // Reserve palettes determine grants, never which participant can work the deposit.
                 for(int k=0;k<stock.Length;k++)
                 {
-                    var total=ids.Where(id=>m.DepositClass(id).Type!=0 && m.DepositClass(id).Seat==k/2 &&
+                    var total=ids.Where(id=>m.DepositClass(id).Type!=0 && m.DepositClass(id).Bank==k/2 &&
                         IsRare(m.DepositClass(id).Type)==(k%2!=0))
                         .Sum(id=>survey.Deposit(cfg,id,RidgeCapacity.PairedSeats));
                     if(i==0) stock[k]=total;

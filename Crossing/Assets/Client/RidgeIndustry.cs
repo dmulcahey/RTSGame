@@ -85,7 +85,7 @@ namespace Crossing
 
         // A dated discovery authorizes the dry plate, independently of
         // live stock. Never resolve a hidden slot through the public chart.
-        internal static bool TryAssay(DuelView view,int id,out (int Seat,int Type,int X,int Y) site)
+        internal static bool TryAssay(DuelView view,int id,out (int Bank,int Type,int X,int Y) site)
         {
             site=default;
             return (uint)id<view.Layout.DrySites && RidgeSelection.KnownPosition(view,id,out site);
@@ -167,7 +167,7 @@ namespace Crossing
         // A row may change from a linked rare yard to a home seam on
         // the next survey. Bind the disclosed material and actual loading
         // direction there. The observer still controls every visible load.
-        private void BindTray(RidgeMap map,int i,(int Seat,int Type,int X,int Y) deposit,DuelView? previous)
+        private void BindTray(RidgeMap map,int i,(int Bank,int Type,int X,int Y) deposit,DuelView? previous)
         {
             bool rare=RidgeLayout.IsRare(deposit.Type);
             if(trays[i]==null || previous==null || !TryAssay(previous,i,out var old) ||

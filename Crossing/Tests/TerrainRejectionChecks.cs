@@ -27,6 +27,7 @@ internal static class TerrainRejectionChecks
             unsafeSamples+=counts.Unsafe;
             Routes(sea,chart.Code);
             if(seed==68231) Occupancy(chart);
+            if(seed==615 && compact) DetachedLanding(chart);
             charts++;
         }
         Require(unsafeSamples>0,"Sampled-radius control never admitted a blocked point");
@@ -164,15 +165,35 @@ internal static class TerrainRejectionChecks
         }
     }
 
+    private static void DetachedLanding(RidgeMap map)
+    {
+        var sea=map.Coast;
+        var home=map.Pad(map.Homelands[0]);
+        foreach(var lip in sea.Beaches(home.X,home.Y,false))
+        {
+            if(lip.Region<RidgeMap.Banks || !RidgeFleet.TryLanding(map,lip.X,lip.Y,out var landing)) continue;
+            var foot=landing.Landing;
+            var berth=landing.LandingBerth;
+            if(!RidgeConvoy.Fits(map,Hull.Worker,foot.X,foot.Y) || !sea.Disconnected(home.X,home.Y,foot.X,foot.Y))
+                continue;
+            if(!RidgeFleet.TryRamp(map,berth.X,berth.Y,out var inverse) ||
+                inverse.Region!=lip.Region || inverse.Landing!=foot) continue;
+            Require(!RidgeFleet.TryLanding(map,berth.X,berth.Y,out _),
+                "Detached landing did not round-trip or admitted the water-side berth as a landing");
+            return;
+        }
+        throw new InvalidOperationException($"No legal detached landing on {map.Code}");
+    }
+
     private static void Occupancy(RidgeMap map)
     {
         var empty=map.WithSites(Array.Empty<RidgeSite>());
         var sea=map.Coast!;
         var home=map.Pad(map.Homelands[0]);
         // A physical coastal section grants no seat the right to use a berth.
-        for(int region=0;region<RidgeMap.Banks;region++)
-        foreach(var p in sea.Beaches(region,home.X,home.Y,true))
+        foreach(var p in sea.Beaches(home.X,home.Y,true))
         {
+            if(p.Region>=RidgeMap.Banks) continue;
             var site=RidgeSiting.Site(map,7,0,Hull.Dock,p.X,p.Y,p.Heading);
             if(!RidgeSiting.TryShore(map,site,out var dock) || !RidgeSiting.FitsDock(empty,site)) continue;
             var q=dock.Berth;
@@ -180,10 +201,18 @@ internal static class TerrainRejectionChecks
             var occupied=empty.WithSites(new[]{site});
             var removed=occupied.WithSites(Array.Empty<RidgeSite>());
             bool Allows(RidgeMap chart,int seat)=>RidgeFleet.Navigable(chart,q.X,q.Y,seat);
-            Require(ReferenceEquals(sea,occupied.Coast) && Allows(empty,1) && Allows(occupied,0) &&
-                !Allows(occupied,1) && Allows(removed,1) && Allows(empty,1),"Stale or unauthorized berth");
-            Require(RidgeFleet.Route(occupied,dock.Exit.X,dock.Exit.Y,q.X,q.Y,1)==null &&
-                RidgeFleet.Route(occupied,dock.Exit.X,dock.Exit.Y,q.X,q.Y,0)!=null,"Dock route lost seat authority");
+            Require(ReferenceEquals(sea,occupied.Coast) && Allows(empty,1) && Allows(removed,1) &&
+                Allows(removed,0),"Stale or unauthorized berth");
+            for(int owner=0;owner<RidgeCapacity.PairedSeats;owner++)
+            {
+                var owned=owner==0 ? occupied : empty.WithSites(new[]{
+                    RidgeSiting.Site(map,7,owner,Hull.Dock,p.X,p.Y,p.Heading)});
+                int rival=1-owner;
+                Require(Allows(owned,owner) && !Allows(owned,rival) &&
+                    RidgeFleet.Route(owned,dock.Exit.X,dock.Exit.Y,q.X,q.Y,rival)==null &&
+                    RidgeFleet.Route(owned,dock.Exit.X,dock.Exit.Y,q.X,q.Y,owner)!=null,
+                    "Dock route lost seat authority when the same physical dock changed owner");
+            }
             var ferry=RidgeScale.For(Side.Custodians,Hull.Ferry);
             var scale=map.Scale.With(new RidgeScaleEdit(ferry.Key,ferry.Width*11/10,ferry.Depth*11/10));
             var larger=map.WithScale(scale).Coast!;

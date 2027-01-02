@@ -417,7 +417,7 @@ namespace Crossing
             // amounts cannot survive an otherwise valid change to the draw.
             var stale=authored.SaveState();
             var pool=ids.Where(id=>host.DepositClass(id).Type==0 && host.Active(authored.Config,id))
-                .GroupBy(id=>(host.DepositClass(id).Seat,host.Deposit(authored.Config,id,authored.SeatCount)))
+                .GroupBy(id=>(host.DepositClass(id).Bank,host.Deposit(authored.Config,id,authored.SeatCount)))
                 .First(g=>g.Count()>=2).Take(2).ToArray();
             void ChangeCode(int id,int value)=>
                 BinaryPrimitives.WriteInt32LittleEndian(stale.AsSpan(first+(4*id+3)*sizeof(int)),value);

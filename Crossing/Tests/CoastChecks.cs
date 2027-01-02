@@ -102,8 +102,8 @@ namespace Crossing
             // service stand and turning clearance on the deployed chart.
             bool landed=false,docked=false;
             const int seat=0; // Bare geometry. OccupiedPort checks each actual owner.
-            foreach(var p in sea.Beaches(section,OriginX,sea.ShelfTop,false)
-                .Concat(sea.Beaches(section,OriginX,sea.ShelfTop,true)))
+            foreach(var p in sea.Beaches(OriginX,sea.ShelfTop,false)
+                .Concat(sea.Beaches(OriginX,sea.ShelfTop,true)).Where(p=>p.Region==section))
             {
                 if(landed && docked) break;
                 if(!landed && RidgeFleet.TryLanding(m,p.X,p.Y,out var beach))

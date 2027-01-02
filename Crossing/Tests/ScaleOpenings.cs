@@ -16,7 +16,7 @@ namespace Crossing
             var chart=Survey;
             if(!chart.DepositFits(node,x,y,default)) return null;
             var kind=chart.DepositClass(node);
-            return chart.SurveyPickup((kind.Seat,kind.Type,x,y),SlotCount/2,node);
+            return chart.SurveyPickup((kind.Bank,kind.Type,x,y),SlotCount/2,node);
         }
     }
 

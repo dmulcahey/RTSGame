@@ -1729,13 +1729,6 @@ namespace Crossing
             return options;
         }
 
-        public List<ShoreSite> Beaches(int region,int x,int y,bool dock)
-        {
-            var options=new List<ShoreSite>();
-            SurveyRegion(region,x,y,dock,options);
-            return options;
-        }
-
         private void SurveyRegion(int region,int x,int y,bool dock,List<ShoreSite> options)
         {
             int margin=dock ? DockFrontHalf : Marine.LandingHalf;

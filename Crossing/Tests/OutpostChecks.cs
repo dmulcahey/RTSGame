@@ -230,8 +230,9 @@ namespace Crossing
             // Adjacent rare and unchosen starting deposits also occupy
             // land. Survey the district before reserving both sites.
             var occupied=d.ResourceFixtureMap;
+            int bank=occupied.DepositClass(HomeNode(start.HomePad)).Bank;
             var inland=Enumerable.Range(0,occupied.DrySites).Where(i=>!occupied.CoastNode(i) &&
-                occupied.DepositClass(i).Seat==seat && occupied.Active(config,i));
+                occupied.DepositClass(i).Bank==bank && occupied.Active(config,i));
             foreach(int id in inland)
             {
                 if(V().Remaining[id]>=0) continue;
@@ -263,9 +264,9 @@ namespace Crossing
                 int pitch=RidgeMap.ReliefPitch;
                 var map=ground.Layout;
                 var seams=Enumerable.Range(0,map.DrySites)
-                    .Where(n=>!map.CoastNode(n) && map.TrySite(n,out var ore) && ore.Seat==seat &&
+                    .Where(n=>!map.CoastNode(n) && map.TrySite(n,out var ore) && ore.Bank==bank &&
                         ore.Type!=0 && !IsRare(ore.Type) && ground.Remaining[n]>0)
-                    .OrderBy(n=>n!=Mine(seat));
+                    .OrderBy(n=>n!=Mine(bank));
                 int bearingGround=0,unobstructed=0,foundations=0,lanes=0,pairs=0;
                 var offsets=Enumerable.Range(0,17).SelectMany(i=>i==0?new[]{0}:new[]{i*pitch,-i*pitch}).ToArray();
                 foreach(int n in seams)

@@ -1353,10 +1353,10 @@ namespace Crossing
                 var group=Enumerable.Range(0,m.DrySites).Where(i=>!m.CoastNode(i) &&
                     m.ReserveBase(i)==id).ToArray();
                 int budget=ExpectedExpansion(v.Config,rare,v.Config.Deposit(id),v.SeatCount),share=budget/(1+m.Pairs);
-                Require(group.Length==1+m.Pairs && group.All(i=>m.DepositClass(i).Seat==palette &&
+                Require(group.Length==1+m.Pairs && group.All(i=>m.DepositClass(i).Bank==palette &&
                     IsRare(m.DepositClass(i).Type)==rare && m.Deposit(v.Config,i,v.SeatCount)==(i==id ? budget-share*m.Pairs : share)) &&
                     group.Sum(i=>m.Deposit(v.Config,i,v.SeatCount))==budget,$"Inland budget {id} on {m.Code}");
-                var front=Enumerable.Range(0,m.FoundingSites).Single(i=>m.DepositClass(i).Seat==palette &&
+                var front=Enumerable.Range(0,m.FoundingSites).Single(i=>m.DepositClass(i).Bank==palette &&
                     m.DepositClass(i).Type==(rare?2:1));
                 Require(group.All(i=>m.Active(v.Config,i) && game.SeamStock(i)>0) &&
                     m.Active(v.Config,front)==both && (game.SeamStock(front)>0)==both,
@@ -1386,7 +1386,7 @@ namespace Crossing
                 foreach(int region in new[]{0,1,2})
                 {
                     Require(cfg.TrySet(rare?105:104,region,out var set),"zone");
-                    int[] chosen=Enumerable.Range(0,board.FoundingSites).Where(i=>board.DepositClass(i).Seat==palette &&
+                    int[] chosen=Enumerable.Range(0,board.FoundingSites).Where(i=>board.DepositClass(i).Bank==palette &&
                         board.DepositClass(i).Type!=0 && IsRare(board.DepositClass(i).Type)==rare && board.Active(set,i)).ToArray();
                     Require(chosen.Length==1 && (region==0 || (board.DepositClass(chosen[0]).Type>=3)==(region==1)),
                         "density or region diverged");

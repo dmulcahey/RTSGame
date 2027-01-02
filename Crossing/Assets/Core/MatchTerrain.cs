@@ -46,7 +46,7 @@ namespace Crossing
                 private readonly int[] fields;
                 private readonly ulong stamp;
                 private readonly string revision;
-                private readonly (int Seat,int Type,int X,int Y)[] sites;
+                private readonly (int Bank,int Type,int X,int Y)[] sites;
                 private readonly ushort[] yields;
 
                 internal KnowledgeOrigin(RidgeMap source)

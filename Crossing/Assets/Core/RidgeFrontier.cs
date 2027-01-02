@@ -81,8 +81,8 @@ namespace Crossing
                 var ore=homeOre[i];
                 var body=Scale.DryOre(0);
                 if(Math.Abs(x-ore.X)<=w+body.HalfX && Math.Abs(y-ore.Y)<=d+body.HalfY) return true;
-                var a=SurveyPickup((InlandResource(HomeNode(i)).Seat,0,ore.X,ore.Y),0,HomeNode(i));
-                var b=SurveyPickup((InlandResource(HomeNode(i)).Seat,0,ore.X,ore.Y),SlotCount-1,HomeNode(i));
+                var a=SurveyPickup((InlandResource(HomeNode(i)).Bank,0,ore.X,ore.Y),0,HomeNode(i));
+                var b=SurveyPickup((InlandResource(HomeNode(i)).Bank,0,ore.X,ore.Y),SlotCount-1,HomeNode(i));
                 int wall=Scale.Wall(Hull.Worker);
                 if(Math.Abs(y-a.Y)<=d+wall && x>=Math.Min(a.X,b.X)-w-wall &&
                     x<=Math.Max(a.X,b.X)+w+wall) return true;
@@ -199,7 +199,7 @@ namespace Crossing
                     var ore=map.homeOre[pad];
                     if(WorkOverlap(site,slot,ore.X,ore.Y,body.HalfX+Clearance,body.HalfY+Clearance)) return true;
                     int id=HomeNode(pad);
-                    var edge=map.SurveyPickup((map.InlandResource(id).Seat,0,ore.X,ore.Y),0,id);
+                    var edge=map.SurveyPickup((map.InlandResource(id).Bank,0,ore.X,ore.Y),0,id);
                     if(WorkOverlap(site,slot,ore.X,edge.Y,Math.Abs(edge.X-ore.X)+Clearance,Clearance)) return true;
                 }
                 return false;
@@ -301,7 +301,7 @@ namespace Crossing
                 int node=HomeNode(pad);
                 var ore=map.Scale.DryOre(0);
                 var seam=map.PreferredSite(node);
-                var pickup=map.SurveyPickup((map.InlandResource(node).Seat,0,seam.X,seam.Y),SlotCount/2,node);
+                var pickup=map.SurveyPickup((map.InlandResource(node).Bank,0,seam.X,seam.Y),SlotCount/2,node);
                 bool Room(int slot,string key,bool anchor)
                 {
                     var size=map.Scale.Get(key);
@@ -522,15 +522,7 @@ namespace Crossing
             private RidgeCoast.Fan? SurveyPorts(int rank,bool shape,RidgeCoast.Fan? join=null)
             {
                 var regions=graph.Regions;
-                // Shore sections carry chart IDs. They do not assign inland
-                // ownership. A district can reach either set of lips.
-                List<ShoreSite> Shores(bool dock)
-                {
-                    var sites=new List<ShoreSite>();
-                    for(int section=0;section<Banks;section++)
-                        sites.AddRange(map.Coast.Beaches(section,OriginX,map.ShelfTop,dock));
-                    return sites;
-                }
+                List<ShoreSite> Shores(bool dock)=>map.Coast.Beaches(OriginX,map.ShelfTop,dock);
                 var piers=new Dictionary<int,List<(ShoreSite Site,RidgeSite Lot)>>();
                 foreach(var r in regions) piers.Add(r.Id,new());
                 int radius=map.Scale.Wall(Hull.Worker);
@@ -1040,8 +1032,7 @@ namespace Crossing
                         }
                     }
                 }
-                for(int section=0;section<Banks;section++)
-                foreach(var lip in empty.Coast.Beaches(section,OriginX,empty.ShelfTop,true))
+                foreach(var lip in empty.Coast.Beaches(OriginX,empty.ShelfTop,true))
                 {
                     foreach(var q in Faces(lip))yield return q;
                     turns.Add(lip);
@@ -1312,7 +1303,7 @@ namespace Crossing
 
         public int GroveCount { get; }
 
-        private (int Seat,int Type) InlandResource(int id)
+        private (int Bank,int Type) InlandResource(int id)
         {
             int basis=ReserveBase(id);
             if(basis<6) return (basis/3,basis%3);
@@ -1530,8 +1521,8 @@ namespace Crossing
                     return false;
             }
             if(!OreFooting(x,y,w,d,pad,out _,out _)) return false;
-            var a=SurveyPickup((kind.Seat,kind.Type,x,y),0,id);
-            var b=SurveyPickup((kind.Seat,kind.Type,x,y),SlotCount-1,id);
+            var a=SurveyPickup((kind.Bank,kind.Type,x,y),0,id);
+            var b=SurveyPickup((kind.Bank,kind.Type,x,y),SlotCount-1,id);
             int reach=Math.Abs(a.X-x);
             if(BridgeOverlap(x,a.Y,reach,0) || OccupiedSite(x,a.Y,reach+Clearance,Clearance,pad) ||
                 !access.BothWays(a.X,a.Y,b.X,b.Y) || !ExtractionAccess(x,a.Y)) return false;
@@ -1551,7 +1542,7 @@ namespace Crossing
             var kind=DepositClass(id);
             var size=Scale.DryOre(kind.Type);
             int w=size.HalfX,d=size.HalfY;
-            var a=SurveyPickup((kind.Seat,kind.Type,x,y),0,id);
+            var a=SurveyPickup((kind.Bank,kind.Type,x,y),0,id);
             int reach=Math.Abs(a.X-x);
             foreach(var q in prior)
             {
@@ -1560,7 +1551,7 @@ namespace Crossing
                 var body=Scale.DryOre(old.Type);
                 int dx=Math.Abs(x-q.X);
                 if(dx<=body.HalfX+w+Clearance && Math.Abs(y-q.Y)<=body.HalfY+d+Clearance) return false;
-                var load=SurveyPickup((old.Seat,old.Type,q.X,q.Y),0,q.Id);
+                var load=SurveyPickup((old.Bank,old.Type,q.X,q.Y),0,q.Id);
                 if(dx<=w+Math.Abs(load.X-q.X)+Clearance && Math.Abs(y-load.Y)<=d+Clearance ||
                     dx<=body.HalfX+reach+Clearance && Math.Abs(a.Y-q.Y)<=body.HalfY+Clearance) return false;
             }
@@ -1573,14 +1564,14 @@ namespace Crossing
             return (p.X,p.Y);
         }
 
-        private (int Seat,int Type,int X,int Y) SurveyResource(int id)
+        private (int Bank,int Type,int X,int Y) SurveyResource(int id)
         {
             var field=fieldSurvey!;
             if(id<InlandSites)
             {
                 var p=field.Inland[id];
                 var kind=InlandResource(id);
-                return (kind.Seat,kind.Type,p.X,p.Y);
+                return (kind.Bank,kind.Type,p.X,p.Y);
             }
             if(WetNode(id))
             {
@@ -1619,7 +1610,7 @@ namespace Crossing
         {
             if((uint)node>=FoundingSites || InlandResource(node).Type!=0)
                 throw new ArgumentOutOfRangeException(nameof(node));
-            return config.Deposit(HomeNode(HomelandPad(InlandResource(node).Seat)));
+            return config.Deposit(HomeNode(HomelandPad(InlandResource(node).Bank)));
         }
         public int Deposit(RidgeConfig config,int id,int seats)
         {

@@ -465,7 +465,7 @@ namespace Crossing
         private readonly SurveyResources resources;
         private sealed class SurveyResources
         {
-            internal readonly (int Seat,int Type,int X,int Y)[] Sites;
+            internal readonly (int Bank,int Type,int X,int Y)[] Sites;
             internal readonly int Dry;
             internal (int X,int Y)[]? Pickups;
 
@@ -493,7 +493,7 @@ namespace Crossing
                 {
                     var kind=map.DepositClass(row.Id);
                     Known=Known.With(row.Id);
-                    Sites[row.Id]=(kind.Seat,kind.Type,row.X,row.Y);
+                    Sites[row.Id]=(kind.Bank,kind.Type,row.X,row.Y);
                     if(row.Id<Dry) { Bodies=Bodies.With(row.Id); DryCount++; }
                 }
                 if(!yields.IsEmpty) Yields=yields.ToArray();
@@ -511,7 +511,7 @@ namespace Crossing
         }
 
         // IDs survive capture, exhausted stock and a change of observer.
-        // Seat denotes a geographic bank, never a right of extraction.
+        // The geographic bank is a nominal resource group, independent of extraction rights.
         internal const int DepositVersion=1;
         internal bool HasPrivateDeposits=>resources.Yields!=null;
         internal bool DepositProposal=>ReferenceEquals(resources,Survey.resources);
@@ -522,20 +522,20 @@ namespace Crossing
             if(!HasPrivateDeposits) throw new InvalidOperationException("A seat has no private deposit yield.");
             return resources.Yields![id];
         }
-        public (int Seat,int Type) DepositClass(int id)
+        public (int Bank,int Type) DepositClass(int id)
         {
             if((uint)id>=SiteTotal) throw new ArgumentOutOfRangeException(nameof(id));
             var p=Survey.resources.Sites[id];
-            return (p.Seat,p.Type);
+            return (p.Bank,p.Type);
         }
 
-        public bool TrySite(int id,out (int Seat,int Type,int X,int Y) site)
+        public bool TrySite(int id,out (int Bank,int Type,int X,int Y) site)
         {
             if(!resources.Known.Contains(id)) { site=default; return false; }
             site=resources.Sites[id];
             return true;
         }
-        public (int Seat,int Type,int X,int Y) Site(int id)
+        public (int Bank,int Type,int X,int Y) Site(int id)
         {
             if ((uint)id>=resources.Sites.Length) throw new ArgumentOutOfRangeException(nameof(id));
             if(!TrySite(id,out var site)) throw new InvalidOperationException("Undisclosed deposit.");
@@ -678,9 +678,9 @@ namespace Crossing
             var site=Site(node);
             return rows==null ? SurveyPickup(site,slot,node) : rows[node*SlotCount+slot];
         }
-        private (int X,int Y) SurveyPickup((int Seat,int Type,int X,int Y) p,int slot,int node=-1)
+        private (int X,int Y) SurveyPickup((int Bank,int Type,int X,int Y) p,int slot,int node=-1)
         {
-            int seat=p.Seat,type=p.Type;
+            int type=p.Type;
             int lateral=Lane(slot,type!=0);
             var size=Scale.DryOre(type);
             int depth=size.HalfY+Scale.Service(Hull.Worker);

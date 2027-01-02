@@ -58,7 +58,8 @@ namespace Crossing
                 // snap, then require exact fit for the returned heading.
                 const int step=RidgeMap.ReliefPitch/2;
                 int radius=sea.DockFrontHalf/step;
-                var beaches=regions.SelectMany(region=>sea.Beaches(region,p.X,p.Y,true))
+                var lips=sea.Beaches(p.X,p.Y,true);
+                var beaches=regions.SelectMany(region=>lips.Where(q=>q.Region==region))
                     .Where(q=>Battlefield.Length(p.X-q.X,p.Y-q.Y)<=
                         roundTrip/2+q.Pier.BerthDistance+sea.DockFrontHalf+step)
                     .OrderBy(q=>Battlefield.Length(p.X-q.Exit.X,p.Y-q.Exit.Y)).ToArray();
@@ -103,7 +104,7 @@ namespace Crossing
                 // not describe discovery, geography or a harvesting right.
                 Require(Enumerable.Range(m.DrySites,RidgeMap.MaxWaterShoals).All(i=>
                     m.WetNode(i) && m.Deposit(stock,i,RidgeCapacity.PairedSeats)==ExpectedShoal(stock) &&
-                    m.Site(i).Seat==(i-m.DrySites)%RidgeMap.Banks && !RidgeLayout.IsRare(m.Site(i).Type)),
+                    m.Site(i).Bank==(i-m.DrySites)%RidgeMap.Banks && !RidgeLayout.IsRare(m.Site(i).Type)),
                     "Wrong independent shoal budgets or material");
                 var open=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                     Preset((GridField("fog"),0)),false,m);

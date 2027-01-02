@@ -144,8 +144,9 @@ namespace Crossing
                 return Math.Sqrt(Range(hand,p.Service))/hand.Speed+
                     2*best/v.Config.Speed(Hull.Skimmer,v.Own);
             }
-            shores=Enumerable.Range(0,RidgeMap.Banks)
-                .SelectMany(section=>v.Layout.Coast.Beaches(section,hand.X,hand.Y,true))
+            var chart=v.Layout.Coast;
+            shores=chart.Beaches(hand.X,hand.Y,true)
+                .Where(p=>!chart.Disconnected(hand.X,hand.Y,p.Service.X,p.Service.Y))
                 .OrderBy(Score).ToArray();
         }
         private bool NextShore(DuelView v,Contact hand)

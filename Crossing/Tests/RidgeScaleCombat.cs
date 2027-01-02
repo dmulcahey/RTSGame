@@ -753,7 +753,7 @@ namespace Crossing
             bool docked=false,coastal=false,screened=false;
             // Use a legal waterline, including an oblique one. The arm centre
             // and surface contact are each rounded once in the placed frame.
-            foreach(var shore in sea.Beaches(1,OriginX,sea.ShelfTop,true))
+            foreach(var shore in sea.Beaches(OriginX,sea.ShelfTop,true).Where(p=>p.Region==1))
             {
                 var pier=RidgeSiting.Site(board,0,1,Hull.Dock,shore.X,shore.Y,shore.Heading);
                 if(!board.Fits(pier) || !sea.Navigable(shore.Exit.X,shore.Exit.Y)) continue;

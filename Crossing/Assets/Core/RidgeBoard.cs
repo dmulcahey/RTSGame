@@ -253,7 +253,7 @@ namespace Crossing
                 if(present){ Add(site.X);Add(site.Y); }
             }
             Add(SiteTotal);
-            foreach(var p in resources.Sites) { Add(p.Seat);Add(p.Type);Add(p.X);Add(p.Y); }
+            foreach(var p in resources.Sites) { Add(p.Bank);Add(p.Type);Add(p.X);Add(p.Y); }
             Add(GroveCount);
             foreach(var p in woodland) { Add(p.X);Add(p.Y);Add(p.Width);Add(p.Depth); }
             Add(Forest.Plants.Length);

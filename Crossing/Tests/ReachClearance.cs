@@ -494,7 +494,7 @@ namespace Crossing
                     // Verify geologic support for both nominal resource palettes,
                     // independently of which home uses each deposit.
                     Require(Enumerable.Range(map.FoundingSites,map.DrySites-map.FoundingSites).Select(map.Site)
-                        .Any(p=>p.Seat==seat && p.Type==3 && !map.RiverWet(p.X,p.Y) &&
+                        .Any(p=>p.Bank==seat && p.Type==3 && !map.RiverWet(p.X,p.Y) &&
                             map.Grade(p.X,p.Y)>RidgeCoast.Water),$"{map.Code} palette {seat} lost its dry alloy");
                     // At least a full anchor diameter of interior sections
                     // on both approaches must vary by one tactical rise.
@@ -531,6 +531,8 @@ namespace Crossing
                 }
                 return true;
             }
+            var coastSlips=sea.Beaches(OriginX,map.ShelfTop,true);
+            var coastRamps=sea.Beaches(OriginX,map.ShelfTop,false);
             for(int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 string label=$"{map.Code} bank {bank}";
@@ -540,8 +542,8 @@ namespace Crossing
                     Enumerable.Range(0,RidgeCapacity.PairedSeats).All(owner=>RidgeFleet.CanLaunch(map,dock,owner));
                 bool Landing(ShoreSite p)=>RidgeFleet.TryLanding(map,p.X,p.Y,out var landing) &&
                     RidgeConvoy.Fits(map,Hull.Worker,landing.Landing.X,landing.Landing.Y);
-                var slips=sea.Beaches(bank,OriginX,map.ShelfTop,true);
-                var ramps=sea.Beaches(bank,OriginX,map.ShelfTop,false);
+                var slips=coastSlips.Where(p=>p.Region==bank).ToArray();
+                var ramps=coastRamps.Where(p=>p.Region==bank).ToArray();
                 Require(slips.Any(p=>Mouth(p) && Dock(p)) && ramps.Any(p=>Mouth(p) && Landing(p)),
                     "Mouth missing launch or approach "+label);
                 Require(slips.Any(p=>Dock(p) && Landing(p) && Recedes(p)),

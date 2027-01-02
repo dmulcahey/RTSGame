@@ -17,7 +17,7 @@ namespace Crossing
             // fitted around their actual geography inside each match.
             var targets=Enumerable.Range(0,RidgeMap.Banks).Select(bank=>
                 Enumerable.Range(proposal.FoundingSites,proposal.DrySites-RidgeMap.MaxShoreSeams-proposal.FoundingSites)
-                    .Last(i=>proposal.DepositClass(i).Seat==bank && !IsRare(proposal.DepositClass(i).Type))).ToArray();
+                    .Last(i=>proposal.DepositClass(i).Bank==bank && !IsRare(proposal.DepositClass(i).Type))).ToArray();
             var map=DirectedFrontage(proposal,targets);
             // A long pickup gives the rival time to march into firing position.
             // Use a legal single-volley setup without changing travel, price or income.

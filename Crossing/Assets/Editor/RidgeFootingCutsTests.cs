@@ -386,8 +386,9 @@ namespace Crossing.Editor
             var rejected=prior.WithSites(Array.Empty<RidgeSite>());
             var home=rejected.Pad(rejected.Homelands[0]);
             int projections=0;
-            foreach(var point in rejected.Coast.Beaches(0,home.X,home.Y,true))
+            foreach(var point in rejected.Coast.Beaches(home.X,home.Y,true))
             {
+                if(point.Region!=0) continue;
                 if(!rejected.Coast.TryDock(point.X,point.Y,out var west,heading:2700) ||
                     west.Region!=0 || RidgeFootingCuts.TryService(rejected,west,out _,out _)) continue;
                 var shoe=west.Pier;

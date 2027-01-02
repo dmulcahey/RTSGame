@@ -240,7 +240,7 @@ namespace Crossing
 
         // A dated survey can mark a known location. Only direct observation
         // permits physical stock, its depletion state or a corresponding shadow.
-        internal static bool KnownPosition(DuelView view,int id,out (int Seat,int Type,int X,int Y) site)
+        internal static bool KnownPosition(DuelView view,int id,out (int Bank,int Type,int X,int Y) site)
         {
             site=default;
             return view.KnownSeam(id) && view.Layout.TrySite(id,out site);
@@ -370,7 +370,7 @@ namespace Crossing
             }
 
             private readonly List<Shape> parts=new();
-            private readonly List<(int Seat,int Type,int X,int Y)?> nodes=new();
+            private readonly List<(int Bank,int Type,int X,int Y)?> nodes=new();
             private readonly List<int> groves=new();
             private readonly List<(Rect Box,Target Target)> labels=new();
             private readonly Plane[] frustum=new Plane[6];
@@ -662,7 +662,7 @@ namespace Crossing
             }
 
             internal bool Known(int id) => (uint)id<nodes.Count && nodes[id].HasValue;
-            internal bool Matches(int id,(int Seat,int Type,int X,int Y) site) =>
+            internal bool Matches(int id,(int Bank,int Type,int X,int Y) site) =>
                 Known(id) && nodes[id].GetValueOrDefault()==site;
             // Preserve only the visible IDs from the submitted frame. InputReport
             // requires the same survey, so a delayed click can use its immutable

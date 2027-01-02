@@ -352,7 +352,7 @@ namespace Crossing
             var homes = guest.Layout.Homelands.ToArray().Select(RidgeLayout.HomeNode).ToHashSet();
             foreach (int home in homes)
             {
-                int basis = RidgeLayout.HomeNode(RidgeLayout.HomelandPad(guest.Layout.DepositClass(home).Seat));
+                int basis = RidgeLayout.HomeNode(RidgeLayout.HomelandPad(guest.Layout.DepositClass(home).Bank));
                 if (home != basis) expected[basis] += setup.Deposit(basis);
             }
             Require(guest.Remaining.Length == guest.Layout.SiteTotal, "Incomplete deposit report");
@@ -362,7 +362,7 @@ namespace Crossing
                 Require(amount >= 0, $"Fog-off site {i} missing from deposit report");
                 if (guest.Layout.CoastNode(i)) continue;
                 int slot = homes.Contains(i)
-                    ? RidgeLayout.HomeNode(RidgeLayout.HomelandPad(guest.Layout.DepositClass(i).Seat))
+                    ? RidgeLayout.HomeNode(RidgeLayout.HomelandPad(guest.Layout.DepositClass(i).Bank))
                     : i < expected.Length ? i : RidgeLayout.Mine(0) + (i - guest.Layout.FoundingSites) % 4;
                 assigned[slot] += amount;
             }

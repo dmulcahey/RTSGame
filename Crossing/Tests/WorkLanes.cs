@@ -233,7 +233,7 @@ namespace Crossing
             {
                 var cfg=MatchFixtures.Rules(seats);
                 long Budget(int id) => survey.Active(cfg,id) ? survey.Deposit(cfg,id,seats) : 0;
-                foreach(var group in ids.GroupBy(i=>(host.Site(i).Seat,Home:host.Site(i).Type==0,
+                foreach(var group in ids.GroupBy(i=>(host.Site(i).Bank,Home:host.Site(i).Type==0,
                     Rare:IsRare(host.Site(i).Type),Wet:host.WetNode(i),Coast:host.CoastNode(i))))
                 {
                     long expected=group.Sum(Budget);

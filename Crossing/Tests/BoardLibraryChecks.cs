@@ -22,7 +22,7 @@ namespace Crossing
             // Put a hypothetical worker loading face inside the proposed HQ.
             // Bare-ground access can succeed but the occupied route must fail.
             int x=hq.X,y=hq.Y-size.HalfY-Scale.Service(Hull.Worker);
-            var service=SurveyPickup((kind.Seat,kind.Type,x,y),RidgeLayout.SlotCount/2,id);
+            var service=SurveyPickup((kind.Bank,kind.Type,x,y),RidgeLayout.SlotCount/2,id);
             int r=Scale.Wall(Hull.Worker);
             if(!hq.IntersectsPath(service.X,service.Y,service.X,service.Y,r,r,false) ||
                 !MainlandAccess(pad,service.X,service.Y) ||
@@ -193,7 +193,7 @@ namespace Crossing
             for(int index=0;index<map.SiteTotal;index++)
             {
                 var site=map.Site(index);
-                writer.Write(site.Seat);
+                writer.Write(site.Bank);
                 writer.Write(site.Type);
                 writer.Write(site.X);
                 writer.Write(site.Y);

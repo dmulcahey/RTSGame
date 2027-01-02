@@ -141,7 +141,7 @@ namespace Crossing
             {
                 int other=(node+n)%map.SiteTotal;
                 var peer=map.DepositClass(other);
-                if((basis.Type==0)!=(peer.Type==0) || basis.Seat!=peer.Seat ||
+                if((basis.Type==0)!=(peer.Type==0) || basis.Bank!=peer.Bank ||
                     RidgeLayout.IsRare(basis.Type)!=RidgeLayout.IsRare(peer.Type) ||
                     wet!=map.WetNode(other) || coast!=map.CoastNode(other) ||
                     !map.Active(rules,other) || map.Deposit(rules,other,seats)!=budget) continue;

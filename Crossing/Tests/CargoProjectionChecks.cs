@@ -512,7 +512,7 @@ namespace Crossing
             var rules=FixedSalvageRules();
             var (pad,rival)=estate.PairedHomes(0);
             var dry=DrySalvageDeposits(estate,rules).ToArray();
-            int alternate=Array.Find(dry,i=>estate.DepositClass(i).Seat==0 &&
+            int alternate=Array.Find(dry,i=>estate.DepositClass(i).Bank==0 &&
                 Enumerable.Range(0,RidgeLayout.SlotCount).All(slot=>
                 {
                     var point=estate.PickupAt(i,slot);
