@@ -228,14 +228,15 @@ namespace Crossing
         internal static void DetectorService()
         {
             Scenario.Probe(ForestContact);
+            RidgeMap? priorSurvey=null;
             foreach (int home in new[]{0,1})
-                DetectorServiceArm(home);
+                DetectorServiceArm(home,ref priorSurvey);
             Console.WriteLine("PASS mirrored scout detector: scan, jam and close limits, explicit lock loss, automatic fire, emitter exposure, Stop and motion");
         }
 
         internal sealed record DetectorServiceArmOutputs();
 
-        private static void DetectorServiceArm(int home)
+        private static void DetectorServiceArm(int home,ref RidgeMap? priorSurvey)
         {
             string __preparedRecipe=home switch
             {
@@ -244,6 +245,7 @@ namespace Crossing
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
             var (d,values)=Scenario.Situation.LoadTimeline<DetectorServiceArmOutputs>(__preparedRecipe,startGameplay:false);
+            priorSurvey=ReuseSeatSurvey(d.CheckpointSurvey,priorSurvey);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
                 int rival=1-home, dir=home==0?-1:1;
                 var (target,emitter,eye,guard)=d.WatchEdge(home);

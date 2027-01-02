@@ -236,10 +236,11 @@ namespace Crossing
     {
         // Destroy one fixed screen, leaving the underlying rock. Isolate
         // the effect at the outer fringe from an adjacent, continuous roof.
-        private static void EdgeLoss(RidgeConfig settings,int bank,bool roof)
+        private static void EdgeLoss(RidgeConfig settings,int bank,bool roof,ref RidgeMap? priorSurvey)
         {
             var game=DeployedMatch(settings);
             Scenario.Audience(game);
+            priorSurvey=ReuseSeatSurvey(game.CheckpointSurvey,priorSurvey);
             const int stride=RidgeMap.ReliefPitch/8;
             int rival=1-bank,range=settings.Reach(Hull.Patrol);
             var map=game.OccupiedFixtureGround;
@@ -357,7 +358,7 @@ namespace Crossing
                     $"Wrong scout disclosure after loss of screen {lane.Id}, bank {bank}, adjacent canopy {roof}");
             }
             (int Started,int Ended)? memory=null;
-            if(!roof) memory=RememberScreen(settings,bank,lane,edge,range,cuts,predicate);
+            if(!roof) memory=RememberScreen(settings,bank,lane,edge,range,cuts,predicate,ref priorSurvey);
             Scenario.ObserveOutcome(predicate,new { Bank=bank,Roof=roof,Feature=lane.Id,Scout=agent,
                 Started=began,Ended=game.Tick,MemoryStarted=memory?.Started,MemoryEnded=memory?.Ended },casePrefix:ticket);
         }
@@ -444,10 +445,11 @@ namespace Crossing
         // Keep the same physical strike off the other seat's sight.
         // Its observer arrives later, then withdraws into fog again.
         private static (int Started,int Ended) RememberScreen(RidgeConfig settings,int bank,Duel.WoodlandFace lane,(int X,int Y) edge,int range,
-            List<Directive> cuts,string predicate)
+            List<Directive> cuts,string predicate,ref RidgeMap? priorSurvey)
         {
             var game=DeployedMatch(settings);
             Scenario.Audience(game);
+            priorSurvey=ReuseSeatSurvey(game.CheckpointSurvey,priorSurvey);
             int rival=1-bank,id=lane.Id;
             ApplyScreenCuts(game,rival,cuts);
             int shooter=game.AtScreen(bank,rival,Hull.Patrol,range,0,lane:lane);
@@ -499,6 +501,7 @@ namespace Crossing
         internal static void Woodland()
         {
             const string ticket="TACTICS.DuelChecks.Woodland";
+            RidgeMap? priorSurvey=null;
             var settings=Preset((GridField("treeHealth"),5),(GridField("relayHealth"),5),
                 (GridField("Patrol.damage"),25),(GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100));
             foreach(int bank in new[]{0,1})
@@ -509,6 +512,7 @@ namespace Crossing
                     // Use the same seed and requested draw, with the production
                     // deployment check for each faction's industrial opening.
                     var d=DeployedMatch(settings);
+                    priorSurvey=ReuseSeatSurvey(d.CheckpointSurvey,priorSurvey);
                     int tip=d.AtScreen(bank,bank,Hull.Worker,1900,0);
                     int gun=d.AtScreen(bank,rival,Hull.Patrol,flank?3500:300,9000);
                     var victim=Actor(d,bank,tip);
@@ -531,14 +535,15 @@ namespace Crossing
                     Scenario.ObserveOutcome(predicate,new { Bank=bank,Flank=flank,Target=tip,Gun=gun,
                         Started=began,Ended=d.Tick },casePrefix:ticket);
                 }
-                EdgeLoss(settings,bank,false);
-                EdgeLoss(settings,bank,true);
+                EdgeLoss(settings,bank,false,ref priorSurvey);
+                EdgeLoss(settings,bank,true,ref priorSurvey);
                 // Stage a short-range, stationary garrison with isolated
                 // station sight. Real weapons and both private reports
                 // must agree before, during and after the strike.
                 var relay=DeployedMatch(Preset((GridField("relayHealth"),5),(GridField("Patrol.damage"),25),
                     (GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100),
                     (GridField("sightPercent"),50),(GridField("highSight"),0)));
+                priorSurvey=ReuseSeatSurvey(relay.CheckpointSurvey,priorSurvey);
                 relay.StageScaleDuel();
                 var home=ShelterPacket(relay,bank);
                 var map=home.Layout;

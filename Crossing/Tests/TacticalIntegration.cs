@@ -509,7 +509,8 @@ namespace Crossing
 
         internal static void TacticalScoutReports()
         {
-            for(int seat=0;seat<2;seat++) ScoutReport(seat);
+            RidgeMap? priorSurvey=null;
+            for(int seat=0;seat<2;seat++) ScoutReport(seat,ref priorSurvey);
         }
 
         internal static void TacticalFiringAngles()
@@ -519,12 +520,14 @@ namespace Crossing
 
         internal static void TacticalBearings()
         {
-            for(int seat=0;seat<2;seat++) HiddenBearing(seat);
+            RidgeMap? priorSurvey=null;
+            for(int seat=0;seat<2;seat++) HiddenBearing(seat,ref priorSurvey);
         }
 
         internal static void TacticalCrests()
         {
-            for(int seat=0;seat<2;seat++) WalkingCrest(seat);
+            RidgeMap? priorSurvey=null;
+            for(int seat=0;seat<2;seat++) WalkingCrest(seat,ref priorSurvey);
         }
 
         internal static void TacticalBlockedSecondFog() => VeteranDetour(1,true,blocked:true);
@@ -1050,7 +1053,7 @@ namespace Crossing
 
         internal sealed record ScoutReportOutputs();
 
-        private static void ScoutReport(int bank)
+        private static void ScoutReport(int bank,ref RidgeMap? priorSurvey)
         {
             string __preparedRecipe=bank switch
             {
@@ -1059,6 +1062,7 @@ namespace Crossing
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
             var (d,values)=Scenario.Situation.LoadTimeline<ScoutReportOutputs>(__preparedRecipe,startGameplay:false);
+            priorSurvey=ReuseSeatSurvey(d.CheckpointSurvey,priorSurvey);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var cfg=d.Config;
             int other=1-bank;
@@ -1199,7 +1203,7 @@ namespace Crossing
 
         internal sealed record HiddenBearingOutputs();
 
-        private static void HiddenBearing(int bank)
+        private static void HiddenBearing(int bank,ref RidgeMap? priorSurvey)
         {
             string __preparedRecipe=bank switch
             {
@@ -1208,6 +1212,7 @@ namespace Crossing
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
             var (d,values)=Scenario.Situation.LoadTimeline<HiddenBearingOutputs>(__preparedRecipe,startGameplay:false);
+            priorSurvey=ReuseSeatSurvey(d.CheckpointSurvey,priorSurvey);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var map=d.OccupiedFixtureGround;
             int other=1-bank;
@@ -1274,7 +1279,7 @@ namespace Crossing
         // the moving line across the crest can open and close this contact.
         internal sealed record WalkingCrestOutputs();
 
-        private static void WalkingCrest(int bank)
+        private static void WalkingCrest(int bank,ref RidgeMap? priorSurvey)
         {
             string __preparedRecipe=bank switch
             {
@@ -1283,6 +1288,7 @@ namespace Crossing
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
             var (d,values)=Scenario.Situation.LoadTimeline<WalkingCrestOutputs>(__preparedRecipe,startGameplay:false);
+            priorSurvey=ReuseSeatSurvey(d.CheckpointSurvey,priorSurvey);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var cfg=d.Config;
             var lane=TacticalCrest(d,bank,Hull.Patrol,24000,4000);

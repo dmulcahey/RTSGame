@@ -126,6 +126,17 @@ namespace Crossing
             return bytes;
         }
 
+        // Reuse only ground independently decoded by an earlier report
+        // on the same survey. An unmatched report keeps its own cold read.
+        private static RidgeMap ReuseSeatSurvey(RidgeMap source, RidgeMap? previousSource)
+        {
+            source=source.Survey;
+            if(previousSource!=null && seatSurveys.TryGetValue(previousSource.Survey,out var prior) &&
+                !ReferenceEquals(prior,source) && prior.SameSurvey(source))
+                seatSurveys.GetValue(source,_=>prior);
+            return source;
+        }
+
         // Give each ordered seat stream its own receiver. The first packet
         // may reuse prepared public ground. Only later packets may use this
         // receiver's prior private report.
