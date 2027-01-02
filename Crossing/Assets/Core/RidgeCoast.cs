@@ -1195,9 +1195,10 @@ namespace Crossing
             return id<0 ? -1 : Component(components,id-firstIsland);
         }
 
-        // Negative proofs only for land routes with the full water walls
-        // and at least 1 mm clearance across the closed shelf seam.
-        internal bool Disconnected(int x,int y,int tx,int ty)
+        // Public chart geometry only. A true result proves separation by
+        // water with at least 1 mm clearance across the closed shelf seam.
+        // False leaves access unknown. Orders still require a live route.
+        public bool Disconnected(int x,int y,int tx,int ty)
         {
             if(y>=ShelfTop && ty>=ShelfTop) return false;
             int a=Ground(x,y),b=Ground(tx,ty);
