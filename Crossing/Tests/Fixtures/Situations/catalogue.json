@@ -129,6 +129,11 @@
     "DUEL_MANAGED.LiveCommitments": [
       "live-commitments-opening"
     ],
+    "DUEL_MANAGED.PlayOrders": [
+      "detector-service-arm-0",
+      "play-orders-staffing",
+      "play-orders-march-policies"
+    ],
     "DUEL_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
     ],
@@ -458,7 +463,9 @@
       "field-mobile-service-1",
       "crew-veteran-opening",
       "live-commitments-opening",
-      "shelter-crew-opening"
+      "shelter-crew-opening",
+      "play-orders-staffing",
+      "play-orders-march-policies"
     ],
     "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -520,6 +527,11 @@
     ],
     "RIDGE_MANAGED.DuelChecks.LiveCommitments": [
       "live-commitments-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.PlayOrders": [
+      "detector-service-arm-0",
+      "play-orders-staffing",
+      "play-orders-march-policies"
     ],
     "RIDGE_MANAGED.DuelChecks.ReachChecks": [
       "live-opening-0-far",
@@ -1050,6 +1062,11 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.LiveCommitments": [
       "live-commitments-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.PlayOrders": [
+      "detector-service-arm-0",
+      "play-orders-staffing",
+      "play-orders-march-policies"
     ],
     "RIDGE_SCENARIOS.DuelChecks.RidgeProduction": [
       "ridge-production"

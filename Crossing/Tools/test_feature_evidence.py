@@ -1257,6 +1257,48 @@ def archive_observations(version=5):
     return [("status-pipe", status), ("held-writes", held), ("terminal-seal", terminal), ("publication-loss", loss)]
 
 
+class PlayOrdersEvidence(unittest.TestCase):
+    def test_retains_all_three_transitions_and_exact_named_timing(self):
+        selector = evidence.PLAY_ORDERS_CASE
+        names = evidence.PLAY_ORDERS_PROBES[selector]
+        staff = dict(StartTick=0, EndTick=631, PaidQueue=1, PaidRole="Worker", SwitchedRole="Worker",
+                     PaidTicks=60, SwitchedTicks=60, Node=0, RallyNode=0, RecruitNode=0, RecruitDuty="Alloy",
+                     GuardCount=3, FinalGuardCount=4, Floor=700, HeldStock=700, HeldPhase="Cold", HeldDelivery=0,
+                     FinalOnline=True, FinalCargo=0, Delivered=8, FinalStock=708, Research=0, Doctrine=0)
+        haul = dict(StartTick=0, EndTick=318, Load=8, SwitchedLoad=8, OriginalKind=0, SwitchedKind=0,
+                    SwitchedDuty="Rare", InitialStock=1000, SwitchingStock=1000, PaidStock=1008,
+                    Delivered=8, DepositDecrement=8, InitialRare=0, PaidRare=0,
+                    HiddenStandby="NoWork", HiddenNode=-1, WasKnown=False, Surveyed=True, SurveyStock=100,
+                    SurveyStandby="Unsafe", SurveyDuty="Rare", SurveyNode=-1, HomeNode=3, ManualNode=3,
+                    ManualDuty="Off", ManualWork="Gather")
+        guards = [dict(Id=i, StartX=-2000, MovingX=-2200, EndX=-2400, MovingWork="Move", Policy=policy,
+                       MovingTargetX=-5000, MovingTargetY=i, EndTargetX=-5000, EndTargetY=i)
+                  for i, policy in enumerate(("Hold", "Free", "ArmedOnly"), 1)]
+        march = dict(StartTick=0, EndTick=31, Guards=guards)
+        rows = list(zip(names, (staff, haul, march), strict=True))
+        spans = [dict(Name=name, LiveTicks=row["EndTick"] - row["StartTick"]) for name, row in rows]
+        result = dict(CaseId=selector, Passed=True, Complete=True, Spans=spans, LiveTicks=980)
+        self.assertTrue(evidence.observed_case(selector))
+        self.assertEqual(evidence.verify_observations(selector, rows, result), {"observations": 3})
+        for wrong in (rows[:-1], [rows[0], rows[0], rows[2]], rows[::-1]):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, wrong, result)
+        for index, change in ((0, dict(HeldDelivery=8)), (0, dict(SwitchedTicks=59)),
+                              (1, dict(WasKnown=True)), (1, dict(PaidStock=1016)),
+                              (1, dict(SurveyStandby="NoWork")), (1, dict(ManualDuty="Rare")),
+                              (2, dict(Guards=[dict(guards[0], EndX=-2100), *guards[1:]])),
+                              (2, dict(Guards=[dict(guards[0], Policy="Free"), *guards[1:]]))):
+            bad = list(rows)
+            bad[index] = bad[index][0], dict(bad[index][1], **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, bad, result)
+        for wrong in (dict(result, CaseId="RIDGE_MANAGED.DuelChecks.PlayOrders"),
+                      dict(result, Passed=False), dict(result, Spans=spans[:-1]),
+                      dict(result, Spans=spans[::-1]), dict(result, LiveTicks=981)):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, rows, wrong)
+
+
 class TrailEvidence(unittest.TestCase):
     def test_trail_convoy_coupling_and_measured_delivery_use_exact_outcomes(self):
         selector = evidence.TRAIL_PREFIX + "ConvoyDecision"

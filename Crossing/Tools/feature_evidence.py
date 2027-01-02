@@ -339,6 +339,17 @@ SERVICE_SPANS = {
 }
 
 
+PLAY_ORDERS_CASE = "RIDGE_SCENARIOS.DuelChecks.PlayOrders"
+PLAY_ORDERS_ROOT = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+PLAY_ORDERS_PROBES = {
+    PLAY_ORDERS_CASE: tuple(f"PlayOrders/{name}" for name in
+                            ("PlayStaffing", "PlayHaul", "PlayMarchPolicies")),
+}
+PLAY_ORDERS_SPANS = {
+    PLAY_ORDERS_CASE: {(PLAY_ORDERS_ROOT, name): (name,) for name in PLAY_ORDERS_PROBES[PLAY_ORDERS_CASE]},
+}
+
+
 OBSERVED_SPANS = {
     FIELD_ANGLES: FIELD_ANGLE_SPANS,
     WORKS_RECOVERY: WORKS_RECOVERY_SPANS,
@@ -346,6 +357,7 @@ OBSERVED_SPANS = {
     **LIVE_OPENING_SPANS,
     **SITING_SPANS,
     **SERVICE_SPANS,
+    **PLAY_ORDERS_SPANS,
 }
 
 
@@ -1403,6 +1415,8 @@ def verify_span_outcomes(selector, observations, result):
         return verify_siting_outcomes(selector, observations)
     if selector in SERVICE_SPANS:
         return verify_service_outcomes(selector, observations)
+    if selector in PLAY_ORDERS_PROBES:
+        return verify_play_orders(selector, observations, result)
     names = tuple(predicate for _, predicate in OBSERVED_SPANS[selector])
     rows = probe_observations(observations, selector, *names)
     for name, row in zip(names, rows, strict=True):
@@ -1533,6 +1547,54 @@ def verify_far_shore_service(name, row):
                     f"Changed moving sweep targets for {name}")
         case _:
             raise ValueError(f"Unknown Far Shore service observation {name}")
+
+
+def verify_play_orders(selector, observations, result):
+    names = PLAY_ORDERS_PROBES[selector]
+    staff, haul, march = probe_observations(observations, selector, *names)
+    verify_probe_facts(staff, names[0], StartTick=nonnegative_int, EndTick=positive_int,
+                       PaidQueue=1, PaidRole="Worker", SwitchedRole="Worker",
+                       PaidTicks=positive_int, SwitchedTicks=staff.get("PaidTicks"), Node=nonnegative_int,
+                       RallyNode=staff.get("Node"), RecruitNode=staff.get("Node"), RecruitDuty="Alloy",
+                       GuardCount=positive_int, FinalGuardCount=positive_int, Floor=nonnegative_int,
+                       HeldStock=staff.get("Floor"), HeldPhase="Cold", HeldDelivery=0, FinalOnline=True,
+                       FinalCargo=0, Delivered=positive_int, FinalStock=positive_int, Research=0, Doctrine=0)
+    require(staff["FinalGuardCount"] == staff["GuardCount"] + 1
+            and staff["FinalStock"] == staff["Floor"] + staff["Delivered"],
+            "Changed PlayOrders staffing and commissioned return")
+    verify_probe_facts(haul, names[1], StartTick=nonnegative_int, EndTick=positive_int,
+                       Load=positive_int, SwitchedLoad=haul.get("Load"), OriginalKind=0, SwitchedKind=0,
+                       SwitchedDuty="Rare", InitialStock=nonnegative_int, SwitchingStock=haul.get("InitialStock"),
+                       PaidStock=positive_int, Delivered=haul.get("Load"), DepositDecrement=haul.get("Load"),
+                       InitialRare=nonnegative_int, PaidRare=haul.get("InitialRare"),
+                       HiddenStandby="NoWork", HiddenNode=lambda value: type(value) is int and value < 0,
+                       WasKnown=False, Surveyed=True, SurveyStock=positive_int, SurveyStandby="Unsafe",
+                       SurveyDuty="Rare", SurveyNode=lambda value: type(value) is int and value < 0,
+                       HomeNode=nonnegative_int, ManualNode=haul.get("HomeNode"), ManualDuty="Off", ManualWork="Gather")
+    require(haul["PaidStock"] == haul["InitialStock"] + haul["Delivered"],
+            "Changed PlayOrders delivery balance")
+    verify_probe_facts(march, names[2], StartTick=nonnegative_int, EndTick=positive_int, Guards=list)
+    guards = march["Guards"]
+    require(len(guards) == 3, "Missing or repeated PlayOrders march guards")
+    for guard, policy in zip(guards, ("Hold", "Free", "ArmedOnly"), strict=True):
+        require(type(guard) is dict, "Invalid PlayOrders guard observation")
+        verify_probe_facts(guard, names[2], Id=positive_int,
+                           StartX=int, MovingX=int, EndX=int, MovingWork="Move", Policy=policy,
+                           MovingTargetX=int, MovingTargetY=int,
+                           EndTargetX=guard.get("MovingTargetX"), EndTargetY=guard.get("MovingTargetY"))
+        require(guard["EndX"] < guard["MovingX"] < guard["StartX"]
+                and guard["MovingTargetX"] == guard["StartX"] - 3000,
+                "Interrupted or substituted PlayOrders march")
+    require(len({guard["Id"] for guard in guards}) == len(guards), "Repeated PlayOrders march guard")
+
+    expected = [(name, row["EndTick"] - row["StartTick"])
+                for name, row in zip(names, (staff, haul, march), strict=True)]
+    require(all(ticks > 0 for _, ticks in expected), "Missing PlayOrders gameplay")
+    if result.get("Complete") is True:
+        spans = [(span["Name"], span["LiveTicks"]) for span in result.get("Spans", ())]
+        require(spans == expected and result.get("LiveTicks") == sum(ticks for _, ticks in expected),
+                "Missing, reordered or padded PlayOrders gameplay")
+    return {"observations": len(expected)}
 
 
 def verify_siting_outcomes(selector, observations):

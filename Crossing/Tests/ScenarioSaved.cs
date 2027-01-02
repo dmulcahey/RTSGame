@@ -853,6 +853,10 @@ namespace Crossing
                     "After original opening", assertionTrace:true));
                 recipes.Add("recruitment-floor-1", DefineTimeline<global::Crossing.DuelChecks.RecruitmentFloorOutputs>("recruitment-floor-1",
                     "After original opening", assertionTrace:true));
+                recipes.Add("play-orders-staffing", DefineTimeline<global::Crossing.DuelChecks.PlayStaffingOutputs>("play-orders-staffing",
+                    "After original opening", assertionTrace:true));
+                recipes.Add("play-orders-march-policies", DefineTimeline<global::Crossing.DuelChecks.PlayMarchPoliciesOutputs>("play-orders-march-policies",
+                    "After original opening", assertionTrace:true));
                 return recipes;
             }
 

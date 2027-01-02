@@ -246,16 +246,26 @@ ARGUMENT = {"int": re.compile(r"0|[1-9][0-9]*"), "bool": re.compile(r"true|false
 def valid_request(request):
     """Reject wrong fields and JSON types before reading any authority."""
     text = lambda value: isinstance(value, str) and bool(value.strip()) and value.isprintable()
-    return (isinstance(request, dict) and REQUEST <= set(request) <= REQUEST | {"assertionTrace", "retire"}
-            and all(type(request.get(key, False)) is bool for key in ("assertionTrace", "retire"))
-            and text(request["method"]) and text(request["boundary"])
+    if not isinstance(request, dict):
+        return False
+    restored = "restoreArchive" in request
+    fields = {"method", "variants", "restoreArchive"}
+    if restored:
+        if set(request) != fields or not isinstance(request["restoreArchive"], str) or not re.fullmatch(r"[0-9A-F]{64}", request["restoreArchive"]):
+            return False
+    elif (not REQUEST <= set(request) <= REQUEST | {"assertionTrace", "retire"}
+          or not text(request["boundary"])
+          or any(type(request.get(key, False)) is not bool for key in ("assertionTrace", "retire"))):
+        return False
+    return (text(request["method"])
             and isinstance(request["variants"], list) and bool(request["variants"])
             and all(isinstance(v, dict) and set(v) == {"selector", "recipe", "args"}
                     and text(v["selector"]) and text(v["recipe"])
                     and isinstance(v["args"], list) and all(isinstance(arg, str) for arg in v["args"])
                     for v in request["variants"])
             # One selector per variant, or one aggregate case that runs them all.
-            and len({v["selector"] for v in request["variants"]}) in (1, len(request["variants"])))
+            and len({v["selector"] for v in request["variants"]}) in (1, len(request["variants"]))
+            and (not restored or len(request["variants"]) == 1 and request["variants"][0]["args"] == []))
 
 
 def captured_recipes(original, selectors):
@@ -316,16 +326,26 @@ def partition_segments(row, selector, inventory):
 def aggregate_root(inventory, selector, grouped):
     """The canonical root of one undivided case in a grouped probe.
 
-    Its frozen per-variant predicates stay unbound: this names the whole case,
-    and is refused once any reviewed selector binds or divides that case."""
+    Distinct observations can share a single execution. Once bound, the
+    whole frozen group must still belong to that selector and no other."""
     provider, _, leaf = selector.partition(".")
     parents = [owner for owner, children in inventory["managedProbeChildren"].items() if leaf in children]
     roots = [reference or key for key, route, owner, _, _, reference in inventory["managedRoutes"]
              if route == provider and [owner] == parents and owner in grouped(provider)]
-    if len(roots) != 1 or any((key + ".").startswith(selector + ".")
-                              for _, _, key in inventory["reviewedGameplayDue"]["childSelectors"]):
+    due = inventory["reviewedGameplayDue"]
+    children = due["childSelectors"]
+    if len(roots) != 1 or any(key.startswith(selector + ".") for _, _, key in children):
         raise ValueError(f"Expected one undivided aggregate case: {selector}")
-    return roots[0]
+    root, = roots
+    prefix = leaf.rpartition(".")[2] + "/"
+    observed = [(owner, name, key) for owner, name, key in children
+                if key == selector or (owner == root and name.startswith(prefix))]
+    if observed:
+        frozen = [(root, name, selector) for owner, eligible, short in due["unbound"] if owner == root
+                  for name in eligible + short if name.startswith(prefix)]
+        if len(set(frozen)) != len(frozen) or sorted(observed) != sorted(frozen):
+            raise ValueError(f"Expected one undivided aggregate case: {selector}")
+    return root
 
 
 def owning_cases(inventory, selector, grouped, aggregate=False, family=False, direct=False):
@@ -730,16 +750,34 @@ def verify_retirement_sources(plans, proofs):
                 and digest(sources[path]) != plan["sourceSha256"]):
             ordered.append((path, plan))
     if ordered:
-        registry = compiler_source("Crossing/Tests/ScenarioSaved.cs")
+        registry_path = "Crossing/Tests/ScenarioSaved.cs"
+        registry = compiler_source(registry_path)
         catalogue = strict_json(compiler_source("Crossing/Tests/Fixtures/Situations/catalogue.json"))
         for path, plan in reversed(ordered):
             sources[path], registry, catalogue = compiler_timeline(
                 sources[path], registry, catalogue, {**plan, "qualified": []}, retire=True)
+        if registry_path in sources:
+            sources[registry_path] = registry
     for proof in proofs:
         verify_aggregate_source(*proof, sources.__getitem__)
 
 
-def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested, deferred=None):
+def verify_restored_callback(proof, request, cases):
+    variant, = request["variants"]
+    recipe = variant["recipe"]
+    if not RECIPE.fullmatch(recipe) or len(recipe) > 64 or not proof or proof["recipe"] != recipe:
+        raise ValueError(f"Changed restored compiler callback for {request['method']}")
+    if not proof["sources"] or type(proof["startGameplay"]) is not bool:
+        raise ValueError(f"Missing exact restored compiler facts for {request['method']}")
+    catalogue = strict_json(compiler_source("Crossing/Tests/Fixtures/Situations/catalogue.json"))
+    if catalogue["version"] != 1 or any(catalogue["cases"].get(case, []).count(recipe) != 1 for case in cases):
+        raise ValueError(f"Unbound restored callback fixture for {request['method']}")
+    folder = Path(__file__).resolve().parent.parent / "Tests/Fixtures/Situations" / recipe
+    if folder.is_symlink() or validate_final_timeline(folder, recipe) != request["restoreArchive"]:
+        raise ValueError(f"Changed restored callback archive for {request['method']}")
+
+
+def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested, deferred=None, restored=()):
     """Bind the compiler's exact callback or finite-loop proof to frozen members."""
 
     selector = variants[0]["selector"]
@@ -766,6 +804,8 @@ def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested,
 
     target = targets[0]["id"]
     if registrations:
+        if restored:
+            raise ValueError(f"Restored callback has a different dispatch owner: {selector}")
         if len(registrations) != 1:
             raise ValueError(f"Repeated compiler nested case: {selector}")
         registration = registrations[0]
@@ -813,6 +853,17 @@ def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested,
             raise ValueError(f"Missing, repeated or substituted compiler callback request: {selector}")
         if len(set(members)) != len(members) or set(members) != {p for p in frozen_members(root) if p.startswith(prefix)}:
             raise ValueError(f"Incomplete frozen compiler callback membership: {selector}")
+        retained = {request["method"]: request for request in restored}
+        saved = {method: callback["restored"] for method, callback in zip(methods, callbacks, strict=True)
+                 if callback.get("restored")}
+        if set(retained) != set(saved):
+            raise ValueError(f"Missing, repeated or substituted restored callback for {selector}")
+        for method, request in retained.items():
+            restore_proof = saved[method]
+            verify_restored_callback(restore_proof, request, cases)
+            for path, expected in restore_proof["sources"].items():
+                if sources.setdefault(path, expected) != expected:
+                    raise ValueError(f"Conflicting restored callback source for {selector}")
 
     path, expected = proof["path"], proof["sourceSha256"]
     if sources.setdefault(path, expected) != expected:
@@ -865,9 +916,15 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         raise ValueError("Expected nonempty conversion requests")
     if not all(valid_request(request) for request in requests):
         raise ValueError("Invalid conversion request field")
-    candidates = [compiler_candidate(facts, request["method"]) for request in requests]
+    conversions = [request for request in requests if "restoreArchive" not in request]
+    candidates = [compiler_candidate(facts, request["method"]) for request in conversions]
+    restored = {}
+    for request in requests:
+        if "restoreArchive" in request:
+            selector = request["variants"][0]["selector"]
+            restored.setdefault(selector, []).append(request)
     runs, requested, explicitly_timed = {}, {}, set()
-    for request, row in zip(requests, candidates, strict=True):
+    for request, row in zip(conversions, candidates, strict=True):
         if type(row.get("startGameplay")) is not bool:
             raise ValueError("Missing or invalid compiler gameplay timing choice")
         for variant in request["variants"]:
@@ -876,9 +933,13 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
             requested.setdefault(selector, []).append(request["method"])
             if not row["startGameplay"]:
                 explicitly_timed.add(selector)
+    for selector, members in restored.items():
+        if selector not in requested:
+            raise ValueError(f"Restored callback has no procedural members: {selector}")
+        requested[selector].extend(request["method"] for request in members)
     graph = compiler_graph(facts)
     plans, deferred = [], []
-    for request, row in zip(requests, candidates, strict=True):
+    for request, row in zip(conversions, candidates, strict=True):
         method = request["method"]
         if row["invalid"] or row["inherited"] or row["qualification"] != "typed-liveout-candidate":
             raise ValueError(f"Unsupported compiler candidate for {method}")
@@ -886,9 +947,14 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         aggregate = any(len(runs[key]) > 1 for key in selectors)
         if aggregate and len(selectors) != 1:
             raise ValueError(f"Mixed aggregate selectors for {method}")
+        retained = restored.get(selectors[0], ())
+        if any(selector in restored for selector in selectors) and len(selectors) != 1:
+            raise ValueError(f"Mixed restored callback selectors for {method}")
         binding = (proved_aggregate(row, request["variants"], facts, inventory, grouped, graph,
-                                     requested[selectors[0]], deferred if request.get("retire") else None)
+                                     requested[selectors[0]], deferred if request.get("retire") else None, retained)
                    if len(selectors) == 1 else None)
+        if retained and not binding:
+            raise ValueError(f"Unproved restored callback owner for {method}")
         aggregate = aggregate or binding is not None
         anchors, complete = ((binding[0], True) if binding else
                              aggregate_domain(row, request["variants"], facts) if aggregate else
@@ -956,6 +1022,7 @@ def validate_final_timeline(folder, recipe):
             inputs.get("Timeline", {}).get("Applied") != expected.get("applied") or
             inputs.get("Timeline", {}).get("EndTick") != source.get("EndTick")):
         raise ValueError("Changed final timeline closure")
+    return source["archiveSha256"]
 
 
 def batch(project, plans):

@@ -474,6 +474,46 @@ IEnumerable<object> NestedProbeBindings()
 IEnumerable<object> LocalCallbackBindings()
 {
     var action=compilation.GetTypeByMetadataName("System.Action");
+    var situation=scenarioType?.GetTypeMembers("Situation").Single();
+    var load=situation?.GetMembers("LoadTimeline").OfType<IMethodSymbol>().Single();
+    var define=situation?.GetMembers("DefineTimeline").OfType<IMethodSymbol>().Single();
+    var register=situation?.GetMembers("RegisterRecipes").OfType<IMethodSymbol>().Single()
+        .DeclaringSyntaxReferences.Single().GetSyntax() as MethodDeclarationSyntax;
+    var registryLocal=register?.Body?.Statements.FirstOrDefault() is LocalDeclarationStatementSyntax declaration
+        && declaration.Declaration.Variables.Count==1
+        ? CompilerFacts.Model(compilation,declaration.SyntaxTree).GetDeclaredSymbol(declaration.Declaration.Variables[0]) : null;
+    var registrations=register?.Body?.Statements.OfType<ExpressionStatementSyntax>()
+        .Select(statement=>Typed(statement.Expression)).OfType<IInvocationOperation>()
+        .Where(call=>call.TargetMethod.Name=="Add" && call.Instance is ILocalReferenceOperation local &&
+            Same(local.Local,registryLocal) && call.Arguments.Length==2 && Literal(call.Arguments[0].Value)!=null)
+        .ToLookup(call=>Literal(call.Arguments[0].Value));
+    object? Restored(IMethodSymbol leaf)
+    {
+        if(leaf.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax { Body:{ } body })
+            return null;
+        var first=body.Statements.SkipWhile(statement=>statement is LocalDeclarationStatementSyntax local &&
+            local.Modifiers.Any(SyntaxKind.ConstKeyword)).FirstOrDefault();
+        if(first is not ExpressionStatementSyntax { Expression:AssignmentExpressionSyntax {
+                Left:DeclarationExpressionSyntax, Right:InvocationExpressionSyntax read } } ||
+            Typed(read) is not IInvocationOperation input || !Same(input.TargetMethod.OriginalDefinition,load) ||
+            Argument(input.Arguments,"original")?.ConstantValue is not { HasValue:true,Value:null } ||
+            Argument(input.Arguments,"startGameplay")?.ConstantValue is not { HasValue:true,Value:bool startGameplay } ||
+            Literal(Argument(input.Arguments,"id")) is not {} recipe ||
+            body.DescendantNodes().OfType<InvocationExpressionSyntax>().Count(call=>
+                Typed(call) is IInvocationOperation op && Same(op.TargetMethod.OriginalDefinition,load))!=1 ||
+            registrations?[recipe].ToArray() is not { Length:1 } entries ||
+            Unconverted(entries[0].Arguments[1].Value) is not IInvocationOperation creator ||
+            !Same(creator.TargetMethod.OriginalDefinition,define) ||
+            !Same(creator.TargetMethod.TypeArguments[0],input.TargetMethod.TypeArguments[0]) ||
+            Literal(Argument(creator.Arguments,"id"))!=recipe ||
+            Argument(creator.Arguments,"original")?.ConstantValue is not { HasValue:true,Value:null } ||
+            creator.Arguments.Any(arg=>arg.Parameter?.Name is ("captureFromCaller" or "markerCapture" or "inheritedCapture") &&
+                arg.Value.ConstantValue is not { HasValue:true,Value:false }))return null;
+        var sources=new[]{register!.SyntaxTree,load!.DeclaringSyntaxReferences.Single().SyntaxTree,
+                          define!.DeclaringSyntaxReferences.Single().SyntaxTree}.Distinct()
+            .ToDictionary(tree=>Path.GetRelativePath(root,tree.FilePath),tree=>Hash(tree.GetText().ToString()));
+        return new{recipe,startGameplay,sources};
+    }
     foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
     {
         var model=CompilerFacts.Model(compilation,tree);
@@ -502,7 +542,7 @@ IEnumerable<object> LocalCallbackBindings()
                 var uses=References(leaf).ToArray();
                 if(uses.Length!=1 || !argument!.Syntax.Span.Contains(uses[0].Span) || uses[0].SyntaxTree!=tree)continue;
                 yield return new{owner=SymbolId(owner),method=SymbolId(leaf),anchor=call.ToString(),line=Line(call),
-                    path=Path.GetRelativePath(root,tree.FilePath),sourceSha256=Hash(tree.GetText().ToString())};
+                    path=Path.GetRelativePath(root,tree.FilePath),sourceSha256=Hash(tree.GetText().ToString()),restored=Restored(leaf)};
             }
         }
     }

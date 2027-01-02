@@ -1092,6 +1092,24 @@ class CompilerPartitionCases(unittest.TestCase):
             with self.subTest(label), self.assertRaisesRegex(ValueError, message):
                 derive(**change)
 
+    def test_whole_selector_retains_all_its_bound_observations(self):
+        from scenario import grouped_probes
+        inventory = json.loads(Path(convert_preparation.__file__).with_name("checkout_inventory.json").read_text())
+        due = inventory["reviewedGameplayDue"]
+        selector = "RIDGE_ROLES.DuelChecks.TacticalScoutReports"
+        root = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
+        a, b = [[root, f"TacticalScoutReports/seat-{seat}", selector] for seat in (0, 1)]
+
+        def bind(rows):
+            return convert_preparation.aggregate_root(
+                {**inventory, "reviewedGameplayDue": {**due, "childSelectors": rows}}, selector, grouped_probes)
+
+        self.assertEqual(bind([b, a]), root)
+        for rows in ([a], [a, a], [a, b, b], [a, [root, b[1], selector + ".1"]],
+                     [a, [root, b[1], "OTHER"]], [a, ["other", b[1], selector]]):
+            with self.assertRaisesRegex(ValueError, "undivided aggregate"):
+                bind(rows)
+
     def test_aggregate_unbraced_loop_runs_only_its_exact_call(self):
         from scenario import grouped_probes as partition
         project = Path(convert_preparation.__file__).resolve().parent.parent
@@ -1184,6 +1202,55 @@ class CompilerPartitionCases(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Missing, repeated or substituted compiler callback request"):
                 bind(requested=requested)
         self.assertIsNone(bind({**facts,"localCallbackBindings":[]}))
+
+    def test_mixed_callbacks_require_the_exact_restored_member_and_fixture(self):
+        from copy import deepcopy
+        path = "Crossing/Tests/Cases.cs"
+        registry = "Crossing/Tests/ScenarioSaved.cs"
+        catalogue = "Crossing/Tests/Fixtures/Situations/catalogue.json"
+        source = "Collect(Check); Collect(Restore);"
+        digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        root = self.NESTED
+        selector = "RIDGE_SCENARIOS.DuelChecks.Batch"
+        archive = "A" * 64
+        node = lambda id, name, line: dict(id=id, name=name, declaringType="Crossing.DuelChecks", path=path, line=line)
+        edge = {"from":"owner","to":"leaf","kind":"method-group-reference","line":8,"dynamicDispatch":False}
+        proof = dict(owner="owner", method="leaf", path=path, line=8, anchor="Collect(Check)", sourceSha256=digest(source))
+        saved = dict(proof, method="saved", anchor="Collect(Restore)",
+                     restored=dict(recipe="saved-arm", startGameplay=False, sources={registry:digest("registry")}))
+        facts = {"schema":1, "compilerErrors":0,
+                 "graphNodes":[node("owner","Batch",1), node("leaf","Check",9), node("saved","Restore",15)],
+                 "graphEdges":[edge], "localCallbackBindings":[proof,saved]}
+        row = {**self.candidate("Check", ()), "line":9, "callers":[]}
+        inventory = {"managedRoutes":[[root,"RIDGE_SCENARIOS","DuelChecks.RidgeFocus",path,"ordinary",root]],
+                     "managedProbeChildren":{"DuelChecks.RidgeFocus":["DuelChecks.Batch"]},
+                     "reviewedGameplayDue":{"childSelectors":[], "unbound":[[root,["Batch/Check","Batch/Restore"],[]]]}}
+        variants = [{"selector":selector, "args":[]}]
+        request = {"method":"DuelChecks.Restore", "restoreArchive":archive, "variants":[
+            {"recipe":"saved-arm", "selector":selector, "args":[]}]}
+        files = {path:source, registry:"registry", catalogue:json.dumps({"version":1,"cases":{selector:["saved-arm"]}})}
+
+        def bind(requests=(request,), snapshot=files, observed=archive):
+            with patch.object(convert_preparation, "compiler_source", side_effect=snapshot.__getitem__), \
+                    patch.object(convert_preparation, "validate_final_timeline", return_value=observed):
+                return convert_preparation.proved_aggregate(row,variants,facts,inventory,self.grouped,
+                    convert_preparation.compiler_graph(facts),["DuelChecks.Check","DuelChecks.Restore"],restored=requests)
+
+        self.assertTrue(convert_preparation.valid_request(request))
+        self.assertEqual(bind(), (["Collect(Check)"], root, ["Batch/Check"], [selector]))
+        with self.assertRaisesRegex(ValueError, "substituted restored callback"):
+            bind(())
+        wrong = deepcopy(request)
+        wrong["variants"][0]["recipe"] = "other-arm"
+        with self.assertRaisesRegex(ValueError, "Changed restored compiler callback"):
+            bind((wrong,))
+        with self.assertRaisesRegex(ValueError, "Unbound restored callback fixture"):
+            bind(snapshot={**files, catalogue:json.dumps({"version":1,"cases":{"RIDGE_SCENARIOS.Other":["saved-arm"]}})})
+        with self.assertRaisesRegex(ValueError, "Changed restored callback archive"):
+            bind(observed="B"*64)
+        for changed in ({**files, path:source + " drift"}, {**files, registry:"different registry"}):
+            with self.assertRaisesRegex(ValueError, "Changed compiler aggregate source"):
+                bind(snapshot=changed)
 
     def test_proved_nested_loop_requires_exact_family_and_ordered_frozen_bounds(self):
         path = "Crossing/Tests/Cases.cs"

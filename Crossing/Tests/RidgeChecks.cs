@@ -200,14 +200,6 @@ namespace Crossing
             return config;
         }
 
-        // Deliberately stage the surveyed pads for the fixed-coordinate rules checks.
-        private static Duel Match(RidgeConfig? config = null, bool solo = false)
-        {
-            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo, freePlacement:false);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Ridge readiness");
-            return d;
-        }
-
         // Use the same occupied building footprints and crew positions as a fresh game.
         private static Duel DeployedMatch(RidgeConfig? config = null, bool solo = false)
         {

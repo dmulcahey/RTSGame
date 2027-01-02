@@ -15,7 +15,7 @@ import time
 import affected
 import checks
 from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
-                              TACTICAL_DETAIL_SPANS, TACTICAL_DETAIL_COUPLED,
+                              TACTICAL_DETAIL_SPANS, TACTICAL_DETAIL_COUPLED, PLAY_ORDERS_SPANS,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, observed_target_case,
                               ARCHIVE_ASYNC, ARCHIVE_ASYNC_OWNER,
                               LEGAL_EXPLORE, LEGAL_EXPLORE_OWNER, LEGAL_EXPLORE_CHILDREN,
@@ -263,6 +263,8 @@ STANDING_DIRECT = {key: selector for selector, (key, spans) in STANDING_CONTRACT
 
 
 def shared_span_owners(selector):
+    if selector in PLAY_ORDERS_SPANS:
+        return PLAY_ORDERS_SPANS[selector]
     if selector in TACTICAL_DETAIL_SPANS:
         return TACTICAL_DETAIL_SPANS[selector]
     if selector in SITING_SPANS:
@@ -699,7 +701,7 @@ def reviewed_gameplay(catalogue, admissions):
                       if key.endswith((".TacticalFiringAngles", ".TacticalBearings"))}
     short_partitions = {FIELD_ANGLES: FIELD_ANGLE_SPANS, **LIVE_OPENING_SPANS, **short_tactical}
     eligible_partitions = {WORKS_RECOVERY: WORKS_RECOVERY_SPANS, **DOCTRINE_SPANS,
-                           **SITING_SPANS, **SERVICE_SPANS,
+                           **SITING_SPANS, **SERVICE_SPANS, **PLAY_ORDERS_SPANS,
                            **{k: v for k, v in TACTICAL_DETAIL_SPANS.items() if k not in short_tactical}}
     service_roots = {root for owners in SERVICE_SPANS.values() for root, _ in owners}
     reviewed_partitions = {key: selector for selector, owners in
@@ -714,7 +716,7 @@ def reviewed_gameplay(catalogue, admissions):
                                   for root, name, kind in additional),
                       "Missing or reclassified original coupled service assertion")
     observed_classes = {(root, name): kind for root, name, kind in additional
-                        if (root == FOCUS_GAMEPLAY_ROOT and name.startswith(("FieldAngles/", "CheckAllDoctrines/"))
+                        if (root == FOCUS_GAMEPLAY_ROOT and name.startswith(("FieldAngles/", "CheckAllDoctrines/", "PlayOrders/"))
                             or root == REACH_ROOT and name.startswith(("LiveOpening/", "WorksRecoveryEdges/"))
                             or root == SITING_ROOT and name.startswith(("FreeSites/PaidDeploymentLots/",
                                 "FreeSites/AutonomousSites/", "FreeSupply/", "FreeCampus/", "FreeBankChecks/FieldAndExtras/"))
@@ -1577,6 +1579,13 @@ def verify_partition_transitions(selector, owners, by_name):
         workspace.require(span["ActorRows"] > 0, f"Missing occupied flight or Trail transition for {selector}")
         return
 
+    if selector in PLAY_ORDERS_SPANS:
+        # Staff, rally and commission. The haul changes duties twice before
+        # manual Gather. Three guards receive hold, march and a new policy.
+        require_span(by_name["PlayOrders/PlayStaffing"], accepted=8, rejected=0)
+        require_span(by_name["PlayOrders/PlayHaul"], accepted=3, rejected=0)
+        require_span(by_name["PlayOrders/PlayMarchPolicies"], ticks=31, accepted=9, rejected=0)
+        return
     if selector in TACTICAL_DETAIL_SPANS:
         for name, span in by_name.items():
             require_span(span, ticks=3 if name.startswith("TacticalVolley/") else None)

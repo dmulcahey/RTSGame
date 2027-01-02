@@ -763,6 +763,20 @@ namespace Crossing
             static RecordedMatch Copy(RecordedMatch history) => RecordedMatch.Decode(history.Encode());
             var original=new[]{first.Full,sibling,second.Full};
             var restored=new[]{Copy(sibling),Copy(second.Full),Copy(first.Full)};
+            var siblingClaims=new HashSet<RecordedMatch>();
+            var restoredClaims=new HashSet<RecordedMatch>();
+            var fresh=new HashSet<RecordedMatch>{first.Full,second.Full};
+            void ClaimSibling(RecordedMatch cut) =>
+                Scenario.Situation.ClaimRestoredSibling("retained",cut,original,restored,siblingClaims,restoredClaims,fresh);
+            ClaimSibling(sibling);
+            Require(siblingClaims.SetEquals(new[]{sibling}) && restoredClaims.SetEquals(new[]{restored[0]}),
+                "Unchanged restored sibling did not bind its exact run.");
+            foreach (var cut in new[]{sibling,first.Cut})
+            {
+                try { ClaimSibling(cut); }
+                catch (InvalidDataException) { continue; }
+                throw new InvalidOperationException("Reused or fresh original counted as a retained sibling.");
+            }
             var usedOld=new HashSet<RecordedMatch>();
             var usedNew=new HashSet<RecordedMatch>();
             var a=Scenario.Situation.ClaimMember("first",first.Cut,original,restored,usedOld,usedNew);

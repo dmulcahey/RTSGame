@@ -28,9 +28,17 @@ namespace Crossing
             Require(failures.Count == 0, string.Join(" | ", failures));
         }
 
+        private const string PlayOrdersCase = "RIDGE_SCENARIOS.DuelChecks.PlayOrders";
+
+        internal sealed record PlayStaffingOutputs();
+
         private static void PlayStaffing()
         {
-            var d = DeployedMatch();
+            var (d,values)=Scenario.Situation.LoadTimeline<PlayStaffingOutputs>("play-orders-staffing", startGameplay:false);
+            using var __assertions=Scenario.Situation.PreparationAssertions("play-orders-staffing");
+            const string predicate = "PlayOrders/PlayStaffing";
+            int startTick = d.Tick;
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             d.Step();
             const int seat = 0;
             var start = d.View(seat);
@@ -52,7 +60,8 @@ namespace Crossing
 
             Order(d, seat, Maneuver.Reserve, 0, cash, RidgeStanding.ReserveStep);
             Order(d, seat, Maneuver.Maintain, home, (int)Hull.Patrol, guards + 1);
-            Require(Hq().Next == Hull.Worker && Hq().QueueTicks == paid.QueueTicks && Hq().RallyNode == node,
+            var switched = Hq();
+            Require(switched.Next == Hull.Worker && switched.QueueTicks == paid.QueueTicks && switched.RallyNode == node,
                 "changing the staffing role overwrote paid work or rally");
             Until(d, paid.QueueTicks + Duel.Rate, () => Hq().Standby == Standby.Budget,
                 "guard reserve did not take effect after the paid worker exited");
@@ -89,15 +98,27 @@ namespace Crossing
             Until(d, deadline - d.Tick, () => d.View(seat).Delivered > 0, "rallied worker never delivered");
             var final = d.View(seat);
             Console.WriteLine($"staff tick={final.Tick} floor={floor} stock={final.Stock} delivered={final.Delivered}");
-            Require(final.HomeWorks.Online && Carrier().Cargo == 0 && final.Delivered == start.Config.Load(false) &&
+            var unloaded = Carrier();
+            Require(final.HomeWorks.Online && unloaded.Cargo == 0 && final.Delivered == start.Config.Load(false) &&
                 final.Stock == floor + final.Delivered && final.Research == 0 && final.Doctrine == 0,
                 "worker income or player control changed");
+            Scenario.ObserveOutcome(predicate, new { StartTick = startTick, EndTick = final.Tick,
+                PaidQueue = paid.Queued, PaidRole = paid.Next.ToString(), SwitchedRole = switched.Next.ToString(),
+                PaidTicks = paid.QueueTicks, SwitchedTicks = switched.QueueTicks,
+                Node = node, RallyNode = switched.RallyNode, RecruitNode = recruit.NodeId, RecruitDuty = recruit.Duty.ToString(),
+                GuardCount = guards, FinalGuardCount = end.Units.Count(c => c.Seat == seat && c.Kind == Hull.Patrol),
+                Floor = floor, HeldStock = held.Stock, HeldPhase = held.HomeWorks.Phase.ToString(), HeldDelivery = held.Delivered,
+                FinalOnline = final.HomeWorks.Online, FinalCargo = unloaded.Cargo, final.Delivered, FinalStock = final.Stock,
+                final.Research, final.Doctrine }, casePrefix:PlayOrdersCase);
         }
 
         private static void PlayHaul()
         {
             // No rare assignment until there is a survey. A survey alone cannot make the trip safe.
-            var d = Match();
+            const string predicate = "PlayOrders/PlayHaul";
+            var (d, _) = Scenario.Situation.LoadTimeline<DetectorServiceArmOutputs>("detector-service-arm-0", startGameplay:false);
+            int startTick = d.Tick;
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             d.Step();
             const int seat = 1;
             var start = d.View(seat);
@@ -108,8 +129,10 @@ namespace Crossing
             Until(d, start.Config.GatherTicks + 8 * Duel.Rate, () => Carrier().Cargo > 0, "no alloy pickup");
             var load = Carrier();
             Order(d, seat, Maneuver.Duty, id, (int)Duty.Rare);
-            Require(Carrier().Duty == Duty.Rare && Carrier().Cargo == load.Cargo &&
-                Carrier().CargoKind == load.CargoKind && d.View(seat).Stock == start.Stock,
+            var switched = Carrier();
+            int switchingStock = d.View(seat).Stock;
+            Require(switched.Duty == Duty.Rare && switched.Cargo == load.Cargo &&
+                switched.CargoKind == load.CargoKind && switchingStock == start.Stock,
                 "resource change discarded, converted or sold cargo in transit");
             Until(d, 8 * Duel.Rate, () => Carrier().Cargo == 0, "reassigned worker did not unload");
             Advance(d, Duel.Rate);
@@ -121,7 +144,8 @@ namespace Crossing
                 "first load was not paid once in its original currency at Standard recovery");
             Require(worker.Duty == Duty.Rare && worker.NodeId < 0 && worker.Standby == Standby.NoWork,
                 "a hidden deposit influenced standing work");
-            var map = end.Layout;
+            // The host map supplies only the observer's staging position. The worker still uses seat knowledge.
+            var map = d.ResourceFixtureMap;
             var post = (from i in Enumerable.Range(0, map.DrySites)
                         let seam = map.Site(i)
                         where map.Active(end.Config, i) &&
@@ -138,17 +162,35 @@ namespace Crossing
                 "forward observer failed to survey the remote seam");
             Until(d, 2 * Duel.Rate, () => Carrier().Standby == Standby.Unsafe,
                 "expected a warning for the remote seam beyond the observed corridor");
-            Require(Carrier().Duty == Duty.Rare && Carrier().NodeId < 0,
+            var unsafeRoute = Carrier();
+            Require(unsafeRoute.Duty == Duty.Rare && unsafeRoute.NodeId < 0,
                 "remote survey authorized an unsafe trip");
             Order(d, seat, Maneuver.Gather, id, node);
             Advance(d, Duel.Rate);
-            Require(Carrier().Duty == Duty.Off && Carrier().NodeId == node && Carrier().State == Work.Gather,
+            var manual = Carrier();
+            Require(manual.Duty == Duty.Off && manual.NodeId == node && manual.State == Work.Gather,
                 "auto rare overrode the manual home order");
+            Scenario.ObserveOutcome(predicate, new { StartTick = startTick, EndTick = d.Tick,
+                Load = load.Cargo, SwitchedLoad = switched.Cargo, OriginalKind = load.CargoKind,
+                SwitchedKind = switched.CargoKind, SwitchedDuty = switched.Duty.ToString(),
+                InitialStock = start.Stock, SwitchingStock = switchingStock, PaidStock = end.Stock, end.Delivered,
+                InitialRare = start.Rare, PaidRare = end.Rare, DepositDecrement = start.Remaining[node] - end.Remaining[node],
+                HiddenStandby = worker.Standby.ToString(), HiddenNode = worker.NodeId,
+                WasKnown = end.KnownSeam(post.i), Surveyed = observed.Observed(post.i), SurveyStock = observed.Remaining[post.i],
+                SurveyStandby = unsafeRoute.Standby.ToString(), SurveyDuty = unsafeRoute.Duty.ToString(), SurveyNode = unsafeRoute.NodeId,
+                HomeNode = node, ManualNode = manual.NodeId, ManualDuty = manual.Duty.ToString(), ManualWork = manual.State.ToString()
+            }, casePrefix:PlayOrdersCase);
         }
+
+        internal sealed record PlayMarchPoliciesOutputs();
 
         private static void PlayMarchPolicies()
         {
-            var d = DeployedMatch();
+            var (d,values)=Scenario.Situation.LoadTimeline<PlayMarchPoliciesOutputs>("play-orders-march-policies", startGameplay:false);
+            using var __assertions=Scenario.Situation.PreparationAssertions("play-orders-march-policies");
+            const string predicate = "PlayOrders/PlayMarchPolicies";
+            int startTick = d.Tick;
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             d.Step();
             const int seat = 0;
             var v = d.View(seat);
@@ -170,14 +212,23 @@ namespace Crossing
             }
             Advance(d, Duel.Rate / 2);
             var failures = new List<string>();
-            foreach (var before in moving)
+            var finished = new Contact[moving.Length];
+            for (int i = 0; i < moving.Length; i++)
             {
-                var after = Actor(d, seat, before.Id);
+                var before = moving[i];
+                var after = finished[i] = Actor(d, seat, before.Id);
                 Console.WriteLine($"guard {after.Id} {after.Fire} x={before.X}->{after.X} goal={before.TargetX}->{after.TargetX} state={after.State}");
                 if (after.X >= before.X || after.TargetX != before.TargetX || after.TargetY != before.TargetY)
                     failures.Add(after.Fire.ToString());
             }
             Require(failures.Count == 0, "fire policy interrupted a terrain march: " + string.Join(", ", failures));
+            Scenario.ObserveOutcome(predicate, new { StartTick = startTick, EndTick = d.Tick, Guards = guards.Select((guard, i) => new
+            {
+                guard.Id, StartX = guard.X, MovingX = moving[i].X, EndX = finished[i].X,
+                MovingWork = moving[i].State.ToString(), Policy = finished[i].Fire.ToString(),
+                MovingTargetX = moving[i].TargetX, MovingTargetY = moving[i].TargetY,
+                EndTargetX = finished[i].TargetX, EndTargetY = finished[i].TargetY
+            }).ToArray() }, casePrefix:PlayOrdersCase);
         }
     }
 }

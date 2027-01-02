@@ -363,7 +363,11 @@ namespace Crossing
             }
 
             internal static OriginalOpenings ReadOriginalOpenings(string key,string directory,string path,
-                (string Id,RecordedMatch Cut)[] members)
+                (string Id,RecordedMatch Cut)[] members) =>
+                new OriginalOpenings(ReadIndexedHistories(key,directory,path),members);
+
+            private static (RecordedMatch History,string? Caller)[] ReadIndexedHistories(
+                string key,string directory,string path)
             {
                 if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
                     throw new InvalidDataException("Linked original opening index.");
@@ -383,7 +387,7 @@ namespace Crossing
                         throw new InvalidDataException("Changed indexed original history bytes.");
                     histories.Add((RecordedMatch.Read(bytes),row.Caller));
                 }
-                return new OriginalOpenings(histories.ToArray(),members);
+                return histories.ToArray();
             }
 
             private static FileSystemInfo[] CompletedFiles(string directory)
@@ -401,17 +405,35 @@ namespace Crossing
             private static RecordedMatch[] ReadCompleted(string directory) => CompletedFiles(directory)
                 .Select(file => RecordedMatch.Read(Read(file.FullName,RecordedMatch.FileLimit))).ToArray();
 
+            // The original run can itself restore a sibling. Such a sibling
+            // has no author cut to retire. It must own a unique recorded
+            // continuation in both runs, never a fresh original opening.
+            internal static void ClaimRestoredSibling(string id,RecordedMatch cut,
+                RecordedMatch[] original,RecordedMatch[] restored,HashSet<RecordedMatch> claimedOld,
+                HashSet<RecordedMatch> claimedNew,HashSet<RecordedMatch> fresh)
+            {
+                var (before,_) = ClaimMember(id,cut,original,restored,claimedOld,claimedNew);
+                if (fresh.Contains(before))
+                    throw new InvalidDataException($"Fresh opening substituted for restored sibling {id}.");
+            }
+
             // The launcher has already executed the exact owner once in each
             // mode and retained its actual result. Verify every selected member,
             // then prove the siblings owed by the retired group's accounting.
             internal static void CompareCapturedMembers(string key, string originalDirectory,
                 string restoredDirectory, string originalCuts, string[] ids, string? relocation = null)
             {
-                var original = ReadCompleted(originalDirectory);
+                var members = CatalogueMembers(key);
+                string[] retained = relocation != null && ids.Length > 0 &&
+                    ids.All(id => RetiredDirectTimeline(ResolveRecipe(id)))
+                    ? members.Except(ids,StringComparer.Ordinal).ToArray() : Array.Empty<string>();
+                var indexed = retained.Length == 0 ? null : ReadIndexedHistories(key,originalDirectory,
+                    Path.Combine(Path.GetDirectoryName(originalDirectory)!,OpeningIndexName));
+                var original = indexed?.Select(row => row.History).ToArray() ?? ReadCompleted(originalDirectory);
                 var restored = ReadCompleted(restoredDirectory);
                 var (direct,siblings) = relocation == null
                     ? (false,original.Length == restored.Length ? original.Length-ids.Length : 0)
-                    : AdmitRetiredRecordings(ids,CatalogueMembers(key),original.Length,restored.Length);
+                    : AdmitRetiredRecordings(ids.Concat(retained).ToArray(),members,original.Length,restored.Length);
                 if (original.Length != restored.Length)
                 {
                     if (!ids.All(UsesInheritedCapture))
@@ -438,6 +460,25 @@ namespace Crossing
                     // prefix from data, so it is proved again.
                     if (relocation==null || direct) VerifySaved(path);
                     equivalent.Add($"CAPTURE_EQUIVALENT {key}/{id} tick={oldRow.EndTick} operation={oldRow.InputCount} extraCutFingerprints={extra}");
+                }
+                if (indexed != null)
+                {
+                    var fresh = indexed.Where(row => row.Caller != null).Select(row => row.History).ToHashSet();
+                    // Claim against copies so VerifySiblings still requires full
+                    // byte identity and replay for each of these histories.
+                    var claimedOld = new HashSet<RecordedMatch>(usedOld);
+                    var claimedNew = new HashSet<RecordedMatch>(usedNew);
+                    foreach (string id in retained)
+                    {
+                        if (Directory.Exists(Path.Combine(originalCuts,id)) ||
+                            File.Exists(Path.Combine(originalDirectory,"..","..","preparation-assertions",id+".json")))
+                            throw new InvalidDataException($"Omitted original preparation {id}.");
+                        string path = Path.GetFullPath(Path.Combine("Tests","Fixtures","Situations",id));
+                        VerifySaved(path);
+                        var cut = RecordedMatch.Read(Read(Path.Combine(path,"original.rcm"),RecordedMatch.FileLimit));
+                        ClaimRestoredSibling(id,cut,original,restored,claimedOld,claimedNew,fresh);
+                    }
+                    siblings += retained.Length;
                 }
                 if (siblings != 0)
                 {

@@ -68,6 +68,9 @@ namespace Crossing
     {
         private const string CivicServicesCase = "RIDGE_ROLES.DuelChecks.CustodianServices";
 
+        private static RidgeMap CivicOpening(RidgeMap survey, string name) =>
+            Scenario.Situation.DepositSurvey(survey, $"civic-{name}", $"{CivicServicesCase}/{name}");
+
         public static void CustodianServices()
         {
             var cfg = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 100),
@@ -88,43 +91,32 @@ namespace Crossing
             foreach (int seat in new[] { 0, 1 })
             {
                 var board = RidgeMap.Generate(ProjectSeed, seat != 0);
-                Duel Start(RidgeMap? map = null)
+                string side = seat == 0 ? "west" : "east";
+                // Freeze private geometry for each genuine control. The compact East
+                // branches use the same retained field with their original rules.
+                RidgeMap Field(string name) => CivicOpening(board, seat == 0 ? $"west-{name}" : "east-field");
+                Duel Start(RidgeMap map)
                 {
                     var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore,
-                        Side.FarShore, cfg, false, map ?? board);
+                        Side.FarShore, cfg, false, map);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic readiness");
                     return d;
                 }
-                var opening = Start(district);
-                var p = CivicGround(opening.View(seat), 25000, 27000, (Hull.Hall, 14000, 0), (Hull.Clinic, -16000, 0));
-                CivicBuilders(opening, seat, p.X, p.Y, false);
-                CivicBuilders(Start(district), seat, p.X, p.Y, true);
-                // Only sites used together must fit together, including
-                // replacement lots. Preserve both original grid surveys.
-                var clinic = Start();
-                var field = clinic.View(seat);
-                var reserve = CivicGround(field, 28000, 18000, (Hull.Depot, 0, 21000), (Hull.Clinic, 0, 0));
-                CivicPriority(board, seat, reserve.X, reserve.Y);
-                p = CivicGround(field, 28000, 18000, (Hull.Clinic, -12500, 0), (Hull.Clinic, 12500, 0),
-                    (Hull.Depot, 0, 21000), (Hull.Tower, 15000, 0));
-                CivicPower(clinic, seat, p.X, p.Y, 1);
-                CivicPower(Start(), seat, p.X, p.Y, 2);
-                // Three clinics and two substations need a broad terrace.
-                var sharing = Start(ShopSurvey(seat));
-                p = CivicGround(sharing.View(seat), 32000, 18000, (Hull.Clinic, -24000, 0), (Hull.Clinic, 0, 0),
-                    (Hull.Clinic, 24000, 0), (Hull.Depot, -10000, 21000), (Hull.Depot, 10000, 21000));
-                CivicSharing(sharing, seat, p.X, p.Y);
-                CivicReserve(Start(), seat, reserve.X, reserve.Y, Hull.Clinic);
-                CivicReserve(Start(), seat, reserve.X, reserve.Y, Hull.Ward);
-                p = CivicGround(field, 32000, 18000, (Hull.Ward, 0, 0), (Hull.Ward, 14000, 0),
-                    (Hull.Heavy, 0, -6500), (Hull.Worker, -28500, 0));
-                CivicWard(Start(), seat, p.X, p.Y);
-                p = CivicGround(field, 29000, 22000, (Hull.Hall, 0, -18000),
-                    (Hull.Depot, 0, CivicBerth(board)), (Hull.Tower, 24500, 0));
-                CivicCradle(Start(), seat, p.X, p.Y);
-                p = CivicGround(field, 22000, 18000, (Hull.Hall, 0, 0), (Hull.Depot, 0, 0));
-                CivicBailiff(Start(), seat, p.X, p.Y);
-                CivicHallExit(Start(), seat, p.X, p.Y);
+                foreach (bool independent in new[] { false, true })
+                {
+                    string mode = independent ? "independent" : "household";
+                    CivicBuilders(Start(CivicOpening(district, $"{side}-builders-{mode}")), seat, independent);
+                }
+                CivicPriority(Field("priority"), seat);
+                CivicPower(Start(Field("power-1")), seat, 1);
+                CivicPower(Start(Field("power-2")), seat, 2);
+                CivicSharing(Start(CivicOpening(InvestmentGround(seat, Side.FarShore), $"{side}-sharing")), seat);
+                CivicReserve(Start(Field("reserve-clinic")), seat, Hull.Clinic);
+                CivicReserve(Start(Field("reserve-ward")), seat, Hull.Ward);
+                CivicWard(Start(Field("ward")), seat);
+                CivicCradle(Start(Field("cradle")), seat);
+                CivicBailiff(Start(Field("bailiff")), seat);
+                CivicHallExit(Start(Field("hall-exit")), seat);
                 Console.WriteLine($"PASS Custodians seat {seat} — sites, household supply, charters, shifts, triage, recovery and transfer");
             }
         }
@@ -143,7 +135,12 @@ namespace Crossing
         // Check mobile clearance on the actual operating area. Test each
         // intended building separately against the surveyed foundations.
         private static (int X, int Y) CivicGround(DuelView v, int halfX, int halfY,
-            params (Hull Kind, int DX, int DY)[] sites)
+            params (Hull Kind, int DX, int DY)[] sites) =>
+            CivicGroundHint(v, halfX, halfY, sites) ??
+                throw new InvalidOperationException($"No open service block on {v.Layout.Code} seat {v.Seat} for {string.Join(", ", sites)}");
+
+        private static (int X, int Y)? CivicGroundHint(DuelView v, int halfX, int halfY,
+            (Hull Kind, int DX, int DY)[] sites)
         {
             var m = v.Layout;
             foreach (var (x, y) in m.MainlandSites(v.HomePad))
@@ -156,7 +153,62 @@ namespace Crossing
                     : m.Fits(new RidgeSite(0, v.Seat, p.Kind, x + p.DX, y + p.DY, scale:m.Scale))))
                     return (x, y);
             }
-            throw new Exception($"No open service block on {m.Code} seat {v.Seat} for {string.Join(", ", sites)}");
+            return null;
+        }
+
+        // The GUI report omits unknown occupants. Fixtures need the authoritative
+        // layer, and each later footprint must fit beside the proposed earlier sites.
+        private static (int X, int Y) CivicFixtureGround(Duel game, int seat, int halfX, int halfY,
+            (Hull Kind, int DX, int DY)[] positions, Func<RidgeMap, int, int, bool>? access = null)
+        {
+            var view = game.View(seat);
+            var occupied = game.OccupiedFixtureGround;
+            var positionsToCheck = occupied.MainlandSites(view.HomePad);
+            // A visible block is only an ordering hint. The exact occupied
+            // site and work-face checks decide whether a fixture is possible.
+            if (CivicGroundHint(view, halfX, halfY, positions) is { } preferred)
+            {
+                const int nearbyRadius = 4 * RidgeMap.ReliefPitch;
+                positionsToCheck = SurveyStands(occupied, preferred)
+                    .TakeWhile(p => Math.Max(Math.Abs(p.X - preferred.X), Math.Abs(p.Y - preferred.Y)) <= nearbyRadius)
+                    .Concat(positionsToCheck);
+            }
+            foreach (var (x, y) in positionsToCheck)
+            {
+                var sites = positions.Where(p => RidgeDesigns.Building(p.Kind))
+                    .Select(p => new RidgeSite(0, seat, p.Kind, x + p.DX, y + p.DY, scale: occupied.Scale))
+                    .ToArray();
+                if (!sites.All(occupied.Fits)) continue;
+                var layer = occupied;
+                bool valid = true;
+                foreach (var site in sites)
+                {
+                    if (!layer.Fits(site)) { valid = false; break; }
+                    layer = layer.WithSites(layer.Structures.Append(site).ToArray(), layer.Supports);
+                }
+                if (valid && positions.Where(p => RidgeStats.Mobile(p.Kind)).All(p =>
+                        game.OpenProjectStand(p.Kind, x + p.DX, y + p.DY) &&
+                        RidgeConvoy.Fits(layer, p.Kind, x + p.DX, y + p.DY)) &&
+                    (access == null || access(layer, x, y))) return (x, y);
+            }
+            throw new InvalidOperationException($"No occupied civic fixture in district {view.HomePad} on {occupied.Code} seat {seat}");
+        }
+
+        private static bool CivicStands(Duel game, RidgeMap layer, params (Hull Kind, (int X, int Y) Point)[] actors)
+        {
+            for (int i = 0; i < actors.Length; i++)
+            {
+                var a = actors[i];
+                if (!game.OpenProjectStand(a.Kind, a.Point.X, a.Point.Y) ||
+                    !RidgeConvoy.Fits(layer, a.Kind, a.Point.X, a.Point.Y)) return false;
+                for (int j = 0; j < i; j++)
+                {
+                    var b = actors[j];
+                    if (Duel.TargetOverlap(a.Kind, a.Point.X, a.Point.Y, b.Kind, b.Point.X, b.Point.Y, layer.Scale))
+                        return false;
+                }
+            }
+            return true;
         }
 
         private static void CivicAction(Duel d, int seat, int id, FieldOp action, int target = 0, bool accept = true)
@@ -170,7 +222,7 @@ namespace Crossing
             Require(!d.Apply(1 - seat, order) && d.Apply(seat, order) == accept, $"Civic authority {action} {id}/{target}");
         }
 
-        private static void CivicBuilders(Duel d, int seat, int x, int y, bool independent)
+        private static void CivicBuilders(Duel d, int seat, bool independent)
         {
             var cfg = d.Config;
             int worker = Own(d, seat, Hull.Worker).Id;
@@ -203,6 +255,8 @@ namespace Crossing
                 Advance(d, cfg.WorksSeat);
             }
             var openingPhase = d.View(seat).HomeWorks.Phase;
+            var (x, y) = CivicFixtureGround(d, seat, 25000, 27000,
+                new[] { (Hull.Hall, 14000, 0), (Hull.Clinic, -16000, 0) });
             int Build(Hull kind, int bx)
             {
                 var land = d.View(seat).Layout;
@@ -257,14 +311,17 @@ namespace Crossing
             }, CivicServicesCase);
         }
 
-        private static void CivicPriority(RidgeMap board, int seat, int x, int y)
+        private static void CivicPriority(RidgeMap board, int seat)
         {
             var cfg = Preset((GridField("basePower"), 2), (GridField("depotPower"), 2),
                 (GridField("worksPower"), 1), (GridField("worksReserve"), 3),
                 (GridField("worksHP"), 50), (GridField("Heavy.damage"), 48), (GridField("siege"), 200),
                 (GridField("clinicPower"), 2), (GridField("trainPower"), 2), (GridField("worksSeat"), 30));
-            var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore, Side.FarShore, cfg, false, board);
+            var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore,
+                Side.FarShore, cfg, false, board);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic priority readiness");
+            var (x, y) = CivicFixtureGround(d, seat, 28000, 18000,
+                new[] { (Hull.Depot, 0, 21000), (Hull.Clinic, 0, 0), (Hull.Heavy, 25000, 0) });
             string predicate = $"{nameof(CivicPriority)}/seat-{seat}";
             using var gameplay = Scenario.TimedGameplay(d, predicate);
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
@@ -305,14 +362,35 @@ namespace Crossing
             }, CivicServicesCase);
         }
 
-        private static void CivicPower(Duel d, int seat, int x, int y, int branch)
+        private static void CivicPower(Duel d, int seat, int branch)
         {
             var cfg = d.Config;
+            int worker = Own(d, seat, Hull.Worker).Id;
+            var positions = new[] { (Hull.Clinic, -12500, 0), (Hull.Depot, 0, 21000),
+                (Hull.Scout, -25500, -4000),
+                branch == 1 ? (Hull.Clinic, 12500, 0) : (Hull.Tower, 15000, 0) };
+            var (x, y) = CivicFixtureGround(d, seat, 28000, 18000, positions, (layer, bx, by) =>
+            {
+                var face = new RidgeSite(0, seat, Hull.Clinic, bx - 12500, by, scale: layer.Scale).Approach(0);
+                var patient = (X: bx - 12500, Y: by - 12500);
+                var restart = (X: face.X + 4200, Y: face.Y + Math.Sign(face.Y - by) * 3500);
+                bool InitialStand((int X, int Y) p) => d.OpenForStage(worker, p.X, p.Y) &&
+                    RidgeConvoy.Fits(layer, Hull.Worker, p.X, p.Y);
+                if (!InitialStand(face) || !InitialStand(patient) ||
+                    Duel.TargetOverlap(Hull.Worker, face.X, face.Y, Hull.Worker, patient.X, patient.Y, layer.Scale))
+                    return false;
+                // The patient stays while the same operator moves. For branch 2 the
+                // Tower has already been destroyed before this second approach.
+                var afterOutage = branch == 1 ? layer : layer.WithSites(layer.Structures
+                    .Where(s => s.Kind != Hull.Tower || s.X != bx + 15000 || s.Y != by).ToArray(), layer.Supports);
+                return d.OpenForStage(worker, restart.X, restart.Y) &&
+                    RidgeConvoy.Fits(afterOutage, Hull.Worker, restart.X, restart.Y) &&
+                    !Duel.TargetOverlap(Hull.Worker, restart.X, restart.Y, Hull.Worker, patient.X, patient.Y, layer.Scale);
+            });
             int first = x - 12500;
             int site = d.CivicFixture(seat, Hull.Clinic, first, y);
             int donor = branch == 1 ? d.CivicFixture(seat, Hull.Clinic, x + 12500, y) : 0;
             int depot = d.CivicFixture(seat, Hull.Depot, x, y + 21000);
-            int worker = Own(d, seat, Hull.Worker).Id;
             var stand = new RidgeSite(Actor(d, seat, site)).Approach(0);
             d.StageReach(worker, stand);
             int patient = d.CivicFixture(seat, Hull.Worker, first, y - 12500, 30);
@@ -402,8 +480,14 @@ namespace Crossing
             }, CivicServicesCase);
         }
 
-        private static void CivicSharing(Duel d, int seat, int x, int y)
+        private static void CivicSharing(Duel d, int seat)
         {
+            var (x, y) = CivicFixtureGround(d, seat, 32000, 18000,
+                new[] { (Hull.Clinic, -24000, 0), (Hull.Clinic, 24000, 0), (Hull.Clinic, 0, 0),
+                    (Hull.Depot, -10000, 21000), (Hull.Depot, 10000, 21000) },
+                (layer, bx, by) => CivicStands(d, layer,
+                    (Hull.Worker, new RidgeSite(0, seat, Hull.Clinic, bx - 24000, by, scale: layer.Scale).Approach(0)),
+                    (Hull.Worker, new RidgeSite(0, seat, Hull.Clinic, bx + 24000, by, scale: layer.Scale).Approach(0))));
             // Two active clinics cannot spend the same donor circuit. The
             // outer pair are too far apart to lend after the middle one falls.
             int a = d.CivicFixture(seat, Hull.Clinic, x - 24000, y);
@@ -458,11 +542,17 @@ namespace Crossing
             Order(d, attackerSeat, Maneuver.Stance, gun, (int)FirePolicy.Hold);
         }
 
-        private static void CivicReserve(Duel d, int seat, int x, int y, Hull kind)
+        private static void CivicReserve(Duel d, int seat, Hull kind)
         {
+            bool clinic = kind == Hull.Clinic;
+            var positions = clinic
+                ? new[] { (kind, 0, 0), (Hull.Worker, 0, -12500), (Hull.Depot, 0, 21000) }
+                : new[] { (kind, 0, 0), (Hull.Worker, 0, -12500), (Hull.Worker, -7000, 0), (Hull.Worker, 7400, 0) };
+            var (x, y) = CivicFixtureGround(d, seat, 28000, 18000, positions,
+                (layer, bx, by) => !clinic || CivicStands(d, layer,
+                    (Hull.Worker, new RidgeSite(0, seat, kind, bx, by, scale: layer.Scale).Approach(0))));
             int site = d.CivicFixture(seat, kind, x, y);
             int first = d.CivicFixture(seat, Hull.Worker, x, y - 12500, 12);
-            bool clinic = kind == Hull.Clinic;
             int ticks = d.Config.RepairTicks, cost = d.Config.RepairCost, money = d.View(seat).Stock;
             string predicate = $"{nameof(CivicReserve)}/seat-{seat}/{kind}";
             using var gameplay = Scenario.TimedGameplay(d, predicate);
@@ -515,8 +605,17 @@ namespace Crossing
             }, CivicServicesCase);
         }
 
-        private static void CivicWard(Duel d, int seat, int x, int y)
+        private static void CivicWard(Duel d, int seat)
         {
+            var (x, y) = CivicFixtureGround(d, seat, 32000, 18000, new[] {
+                (Hull.Ward, 0, 0), (Hull.Heavy, 0, -6500), (Hull.Worker, -7000, 0), (Hull.Worker, 7400, 0),
+                (Hull.Worker, 7400, 4000), (Hull.Worker, -28500, 0),
+                (Hull.Worker, -7000, -5000), (Hull.Worker, -7000, 5000), (Hull.Worker, -12000, 5000),
+                (Hull.Ward, 14000, 0), (Hull.Worker, 26000, 0), (Hull.Worker, -4000, -7800),
+                (Hull.Worker, 6000, -6000)
+            }, (layer, bx, by) => d.OpenForStage(Own(d, seat, Hull.Worker).Id, bx, by + 5500) &&
+                RidgeConvoy.Fits(layer, Hull.Worker, bx, by + 5500) &&
+                layer.FireLine(bx, by - 6500, bx, by) && layer.FireLine(bx, by - 6500, bx - 7000, by));
             int enemy = 1 - seat, ticks = d.Config.RepairTicks;
             int ward = d.CivicFixture(seat, Hull.Ward, x, y);
             int gun = d.CivicFixture(enemy, Hull.Heavy, x, y - 6500);
@@ -602,8 +701,21 @@ namespace Crossing
         private static int CivicBerth(RidgeMap map) =>
             map.Scale.Site(Hull.Depot).HalfY + RidgeConvoy.Radius(Hull.Cradle) + RidgeSite.StandPitch;
 
-        private static void CivicCradle(Duel d, int seat, int x, int y)
+        private static void CivicCradle(Duel d, int seat)
         {
+            int berth = CivicBerth(d.View(seat).Layout);
+            var (x, y) = CivicFixtureGround(d, seat, 29000, 22000, new[] {
+                (Hull.Hall, 0, -18000), (Hull.Depot, 0, berth),
+                (Hull.Worker, 9800, 0), (Hull.Heavy, 15300, 0), (Hull.Cradle, 0, 0), (Hull.Worker, -26000, 0)
+            }, (layer, bx, by) =>
+            {
+                // The late Tower deliberately interrupts the vehicle's accepted route.
+                var tower = new RidgeSite(0, seat, Hull.Tower, bx + 24500, by, scale: layer.Scale);
+                var exit = new RidgeSite(0, seat, Hull.Depot, bx, by + berth, scale: layer.Scale).Exit(0);
+                return layer.Fits(tower) && RidgeConvoy.Fits(layer, Hull.Worker, tower.X, tower.Y) &&
+                    CivicStands(d, layer, (Hull.Worker, exit)) &&
+                    layer.FireLine(bx + 15300, by, bx + 9800, by);
+            });
             int rival = 1 - seat, ticks = d.Config.RepairTicks;
             int hall = d.CivicFixture(seat, Hull.Hall, x, y - 18000);
             int depotY = y + CivicBerth(d.View(seat).Layout);
@@ -673,8 +785,16 @@ namespace Crossing
             }, CivicServicesCase);
         }
 
-        private static void CivicHallExit(Duel d, int seat, int x, int y)
+        private static void CivicHallExit(Duel d, int seat)
         {
+            var (x, y) = CivicFixtureGround(d, seat, 22000, 18000, new[] { (Hull.Hall, 0, 0) },
+                (layer, bx, by) =>
+                {
+                    var site = new RidgeSite(0, seat, Hull.Hall, bx, by, scale: layer.Scale);
+                    var door = RidgeConvoy.Door(site, Hull.Cradle, 0);
+                    return RidgeConvoy.Fits(layer, Hull.Cradle, door.X, door.Y) &&
+                        CivicStands(d, layer, (Hull.Worker, door), (Hull.Bailiff, (door.X, door.Y + 5000)));
+                });
             string predicate = $"{nameof(CivicHallExit)}/seat-{seat}";
             using var gameplay = Scenario.TimedGameplay(d, predicate);
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
@@ -698,8 +818,20 @@ namespace Crossing
             }, CivicServicesCase);
         }
 
-        private static void CivicBailiff(Duel d, int seat, int x, int y)
+        private static void CivicBailiff(Duel d, int seat)
         {
+            int offset = 1800 + RidgeConvoy.Radius(Hull.Bailiff) + RidgeConvoy.Radius(Hull.Worker) + 100;
+            var (x, y) = CivicFixtureGround(d, seat, 22000, 18000, new[] { (Hull.Depot, 0, 0) },
+                (layer, bx, by) =>
+                {
+                    var door = new RidgeSite(0, seat, Hull.Depot, bx, by, scale: layer.Scale).Exit(0);
+                    int sign = Math.Sign(door.X - bx);
+                    return CivicStands(d, layer, (Hull.Worker, door),
+                        (Hull.Bailiff, (door.X + sign * 1800, door.Y + 4000)),
+                        (Hull.Heavy, (door.X + sign * 8000, door.Y + 4000)),
+                        (Hull.Worker, (door.X + sign * offset, door.Y + 4000))) &&
+                        RidgeConvoy.Fits(layer, Hull.Worker, bx, by - 15000);
+                });
             int rival = 1 - seat;
             int post = d.CivicFixture(seat, Hull.Depot, x, y);
             var door = new RidgeSite(Actor(d, seat, post)).Exit(0);
@@ -718,7 +850,6 @@ namespace Crossing
             March(d, rival, worker, door);
             Until(d, 10, () => Actor(d, rival, worker).State == Work.Idle, "Return to blocked exit");
             CivicAction(d, seat, officer, FieldOp.Dislodge, worker);
-            int offset = 1800 + RidgeConvoy.Radius(Hull.Bailiff) + RidgeConvoy.Radius(Hull.Worker) + 100;
             int mechanic = d.CivicFixture(seat, Hull.Worker, door.X + Math.Sign(door.X - x) * offset, door.Y + 4000);
             Order(d, seat, Maneuver.Repair, mechanic, officer);
             Advance(d, d.Config.RepairTicks);
