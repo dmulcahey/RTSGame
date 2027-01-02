@@ -875,6 +875,8 @@ namespace Crossing
                     assertionTrace:true));
                 recipes.Add("magazine-mutual-fire-opening", DefineTimeline<global::Crossing.DuelChecks.MagazineChecksOutputs>("magazine-mutual-fire-opening",
                     "Original mutually visible field deck opening before either Heavy fires", assertionTrace:true));
+                recipes.Add("field-decision-scout-opening-0", DefineTimeline<global::Crossing.DuelChecks.ScoutApproachOutputs>("field-decision-scout-opening-0",
+                    "Original occupied weather-stable deployment before selecting scout approach and sight controls", assertionTrace:true));
                 recipes.Add("field-decision-scout-opening-1", DefineTimeline<global::Crossing.DuelChecks.ScoutApproachOutputs>("field-decision-scout-opening-1",
                     "Original occupied weather-stable deployment before selecting scout approach and sight controls", assertionTrace:true));
                 return recipes;

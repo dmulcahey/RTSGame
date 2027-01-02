@@ -21,24 +21,15 @@ namespace Crossing
 
         internal sealed record ScoutApproachOutputs();
 
-        internal static (Duel Game,ScoutApproachOutputs Outputs) AuthorScoutApproach(int seat)
-        {
-            // The round trip can span several weather phases. Compare the two
-            // observers at the same daylight level with ordinary fog of war.
-            var d=DeployedMatch(Preset((GridField("weatherTicks"),0)));
-            return (d,new ScoutApproachOutputs());
-        }
-
         private static void ScoutApproach(int seat)
         {
-            string? __preparedRecipe=seat switch
+            string __preparedRecipe=seat switch
             {
+                0 => "field-decision-scout-opening-0",
                 1 => "field-decision-scout-opening-1",
-                _ => null
+                _ => throw new ArgumentOutOfRangeException(nameof(seat))
             };
-            var (d,values)=__preparedRecipe is string prepared
-                ? Scenario.Situation.LoadTimeline<ScoutApproachOutputs>(prepared)
-                : AuthorScoutApproach(seat);
+            var (d,_)=Scenario.Situation.LoadTimeline<ScoutApproachOutputs>(__preparedRecipe);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var opening=d.View(seat);
             var m=opening.Layout;
@@ -66,10 +57,10 @@ namespace Crossing
             var otherSeams=otherNodes.Select(terrain.Site).ToArray();
             int far=RidgeTactics.MaximumSight(cfg,cfg.Sight(Hull.Scout));
             // Sight of an HQ and a close reading of a deposit have different
-            // limits. Choose each stand from public geometry. The districts
+            // limits. Start with the public survey geometry. The districts
             // need a legal march between them, not an unobstructed straight line.
             const int bearings=72;
-            (int X,int Y) Edge()
+            (int X,int Y) Edge((int X,int Y) from,Func<int,int,int,int,bool> suitable)
             {
                 (int X,int Y) best=default;
                 double distance=double.PositiveInfinity;
@@ -79,17 +70,18 @@ namespace Crossing
                     int dx=(int)Math.Round(radius*a.Cos),dy=(int)Math.Round(radius*a.Sin);
                     var face=hq.Nearest(pad.X+dx,pad.Y+dy);
                     int x=face.X+dx,y=face.Y+dy;
-                    double span=Battlefield.Length(x-basin.X,y-basin.Y);
-                    if(span>=distance || m.Blocked(x,y) || !RidgeConvoy.Fits(m,Hull.Patrol,x,y) ||
-                        !RidgeConvoy.Fits(m,Hull.Scout,x,y) || !m.Visible(x,y,pad.X,pad.Y) ||
-                        !m.FireLine(x,y,face.X,face.Y)) continue;
+                    double span=Battlefield.Length(x-from.X,y-from.Y);
+                    if(span>=distance || !suitable(x,y,face.X,face.Y)) continue;
                     best=(x,y);
                     distance=span;
                 }
                 Require(!double.IsInfinity(distance),$"No scout sight line to pad {occupied} on {m.Code}");
                 return best;
             }
-            var edge=Edge();
+            var edge=Edge((basin.X,basin.Y),(x,y,faceX,faceY)=>
+                !m.Blocked(x,y) && RidgeConvoy.Fits(m,Hull.Patrol,x,y) &&
+                RidgeConvoy.Fits(m,Hull.Scout,x,y) && m.Visible(x,y,pad.X,pad.Y) &&
+                m.FireLine(x,y,faceX,faceY));
             // Stay one millimetre inside the survey cap after coordinate rounding.
             int range=opening.SeamSurveyRange(node)-1;
             (int X,int Y) quiet=default;
@@ -108,7 +100,6 @@ namespace Crossing
             }
             Require(!double.IsInfinity(closest),$"No close survey of basin {node} on {m.Code}");
             int target=post.Id;
-            Console.WriteLine($"Scout {seat} on {m.Code}: basin {node} at {quiet}, HQ sight line from {edge}");
             Require(cfg.Fog && d.View(rival).HomePad==occupied && (post.X,post.Y)==pad &&
                 opening.HomeFor(rival)<0 && !opening.Units.Any(c=>c.Id==target) &&
                 !opening.KnownSeam(node) && !opening.Layout.TrySite(node,out _) &&
@@ -174,6 +165,46 @@ namespace Crossing
                     blank.Remaining[id]==beforeSurvey.Remaining[id],
                     $"Surveying basin {node} changed unrelated deposit {id}");
             }
+
+            // Fixture authoring can use occupied geometry. The observers
+            // below still learn about the HQ only through their real reports.
+            var ground=d.OccupiedFixtureGround;
+            var live=d.View(seat);
+            var sensor=RidgeAdvance.Observe(live,Actor(d,seat,scout)) ??
+                throw new InvalidOperationException("Scout has no observation sensor");
+            var body=RidgeBody.From(post);
+            int patrolLimit=RidgeTactics.MaximumSight(cfg,cfg.Sight(Hull.Patrol));
+            bool HasScoutSight(int x,int y)
+            {
+                var face=body.Nearest(x,y);
+                long dx=(long)x-face.X,dy=(long)y-face.Y,distance=dx*dx+dy*dy;
+                return distance>(long)patrolLimit*patrolLimit &&
+                    sensor.Range.Contains(ground,x,y,face.X,face.Y,distance) &&
+                    ground.FireLine(x,y,face.X,face.Y);
+            }
+            // The first retained opening includes an obstructed stand. Keep
+            // that control obligatory even if the line-of-sight query changes.
+            if(seat==0)
+            {
+                Require(!HasScoutSight(edge.X,edge.Y),"Lost the occluded HQ approach control");
+                var occluded=d.CaptureCheckpoint().Restore();
+                occluded.RestoreKnowledge(d.CaptureKnowledge());
+                Scenario.Staged(occluded);
+                occluded.SetObserverFixture(scout,edge);
+                occluded.Step();
+                var report=occluded.View(seat);
+                Require(report.ReportedContact(target)==null && report.HomeFor(rival)<0 &&
+                    !occluded.Apply(seat,new Directive(Maneuver.Attack,scout,target)),
+                    "Occluded scout stand disclosed or enabled an attack on the HQ");
+
+                edge=Edge(quiet,(x,y,_,_)=>
+                    HasScoutSight(x,y) && d.OpenProjectStand(Hull.Patrol,x,y) &&
+                    d.OpenProjectStand(Hull.Scout,x,y) &&
+                    RidgeConvoy.Plan(ground,Hull.Scout,quiet.X,quiet.Y,x,y)!=null);
+            }
+
+            Require(HasScoutSight(edge.X,edge.Y),"No clear scout approach outside patrol range");
+            Console.WriteLine($"Scout {seat} on {m.Code}: basin {node} at {quiet}, HQ sight line from {edge}");
 
             // The Patrol can lawfully discover another seam near the HQ
             // edge without seeing the HQ. Do this after the isolated survey.
