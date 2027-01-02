@@ -185,13 +185,28 @@ namespace Crossing
             {
                 var west=seat==0 ? Side.Custodians : Side.FarShore;
                 var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map);
-                var point=ServiceBay(d.View(seat));
+                // Commit the founding forces before authoring the close hostile pair.
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Exit counter setup");
+                (int X,int Y) OfficerStand(RidgeSite depot)
+                {
+                    var exit=depot.Exit(0);
+                    return (exit.X+Math.Sign(exit.X-depot.X)*RidgeSite.StandPitch,exit.Y+4000);
+                }
+                var point=CivicFixtureGround(d,seat,22000,18000,new[]{(Hull.Depot,0,0)},(layer,x,y)=>
+                {
+                    var depot=RidgeSiting.Site(layer,0,seat,Hull.Depot,x,y);
+                    var exit=depot.Exit(0);
+                    var officer=OfficerStand(depot);
+                    return CivicStands(d,layer,(Hull.Worker,exit),(Hull.Bailiff,officer)) &&
+                        RidgeActions.CivicReach(layer,
+                            RidgeSiting.Site(layer,0,seat,Hull.Bailiff,officer.X,officer.Y),
+                            RidgeSiting.Site(layer,0,1-seat,Hull.Worker,exit.X,exit.Y),RidgeActions.RampReach);
+                });
                 int host=d.StageServiceSite(seat,Hull.Depot,point);
-                var door=new RidgeSite(host,seat,Hull.Depot,point.X,point.Y).Exit(0);
+                var builtDepot=new RidgeSite(Actor(d,seat,host));
+                var door=builtDepot.Exit(0);
                 int other=d.FleetActor(1-seat,Hull.Worker,door);
-                int stand=door.X+(seat==0 ? 1 : -1)*(Duel.Gap(Hull.Bailiff,Hull.Worker)+Clearance);
-                int rig=d.FleetActor(seat,Hull.Bailiff,(stand,door.Y));
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Exit counter setup");
+                int rig=d.FleetActor(seat,Hull.Bailiff,OfficerStand(builtDepot));
                 const string ticket="RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionBlockade";
                 string predicate=$"{nameof(FactionBlockade)}/seat-{seat}";
                 int began=d.Tick;
@@ -224,11 +239,25 @@ namespace Crossing
                 var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map);
                 var kind=side==Side.Custodians ? Hull.Cradle : Hull.Workshop;
                 var action=side==Side.Custodians ? FieldOp.Recover : FieldOp.Service;
-                var point=ServiceBay(d.View(seat));
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Field service setup");
+                int gap=d.View(seat).Layout.Scale.Gap(Hull.Cradle,Hull.Patrol)+RidgeSite.StandPitch;
+                (int X,int Y) ServiceStand(RidgeSite provider)=>kind==Hull.Cradle
+                    ? (provider.X+gap,provider.Y) : RidgeConvoy.Door(provider,Hull.Patrol,0);
+                var positions=kind==Hull.Cradle ? new[]{(kind,0,0),(Hull.Patrol,gap,0)} : new[]{(kind,0,0)};
+                var point=CivicFixtureGround(d,seat,22000,18000,positions,(layer,x,y)=>
+                {
+                    var site=RidgeSiting.Site(layer,0,seat,kind,x,y);
+                    var stand=ServiceStand(site);
+                    if (!CivicStands(d,layer,(Hull.Patrol,stand))) return false;
+                    if (kind==Hull.Workshop)
+                        return RidgeActions.AtFarSite(layer,kind,x,y,Hull.Patrol,stand.X,stand.Y);
+                    return CivicStands(d,layer,(Hull.Cradle,(x,y)),(Hull.Patrol,stand)) &&
+                        RidgeActions.CivicReach(layer,site,
+                            RidgeSiting.Site(layer,0,seat,Hull.Patrol,stand.X,stand.Y),RidgeActions.RampReach);
+                });
                 int rig=d.StageServiceSite(seat,kind,point);
-                var door=RidgeConvoy.Door(new RidgeSite(rig,seat,kind,point.X,point.Y),Hull.Patrol,0);
-                int patient=d.FleetActor(seat,Hull.Patrol,door,50);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field service setup");
+                var patientStand=ServiceStand(new RidgeSite(Actor(d,seat,rig)));
+                int patient=d.FleetActor(seat,Hull.Patrol,patientStand,50);
                 const string ticket="RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionCare";
                 string predicate=$"{nameof(FactionCare)}/{side}/seat-{seat}";
                 int began=d.Tick;
