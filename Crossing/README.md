@@ -165,7 +165,7 @@ To check a result, choose a player seat and **Create test from here**. Pick the 
 
 To investigate stalls, open **Admin → Device settings** and set **Record stalls from**, **Before a stall** and **After a stall**. The first sets the frame gap in milliseconds. The other two limit how many frames to keep through the stall and during recovery. Changing these settings clears recent history. Use **Capture issue** to include that history. A test export leaves it out.
 
-Keep the whole `RidgeIssues` folder private. The description, camera, visible contacts, orders and recent frame history help locate a problem. The recording can reveal both seats.
+Preserve the original `RidgeIssues` capture for diagnosis. The description, camera, visible contacts, orders and recent frame history help locate a problem. Track required game recordings and companions as [test inputs](Tests/SCENARIOS.md#track-test-inputs); the full recording can contain both seats, but live seat observations must remain authorized. Leave incidental unused output outside Git.
 
 ### Field rendering
 
@@ -235,7 +235,7 @@ Execution of the `integration` and `full` profiles, the official Stage suites an
 | Inspect broader coverage | `Tools/check.sh integration --plan` excludes native suites and diagnostic providers. Add `--atlas` or `--blender` to opt into their additional providers here or in quick. |
 | Inspect all providers | `Tools/check.sh full --plan` includes native, diagnostic, Atlas and Blender checks. |
 | Plan checks for a change | `Tools/check.sh targeted --changed Crossing/Assets/Core/RidgeFormation.cs --plan` takes repository paths. Repeat `--changed` for every changed path. |
-| Select specific checks | `Tools/check.sh targeted BOARD_LIBRARY Tools/test_checks.py catalogue` mixes a suite, a Python module and a control. Use `cap:TAG` for a key in the plan's `capabilities`. Avoid overlapping selections. |
+| Select specific checks | `Tools/check.sh targeted BOARD_LIBRARY Tools/test_checks.py catalogue` mixes a suite, a Python module and a control. Use `cap:TAG` for a key in the plan's `capabilities`. The dispatcher selects provider/suite keys, not arbitrary dotted family-case names; use the compiled scheduled case runner or the sealed failed-batch retry below for an individual case. Avoid overlapping selections. |
 | Check maintained examples | `Tools/check.sh targeted skill-shell` checks local links, Markdown headings and shell syntax across the source inventory. It leaves examples unexecuted. Run `Tools/check.sh targeted scenario-examples --out "$new"` with a fresh absolute directory for the [seven ordered simulator stages](Tests/SCENARIOS.md). A failure stops the workflow. Only a complete passing run verifies the examples. |
 | Compile affected sources | `Tools/check.sh preflight --target checks` or `Tools/check.sh preflight --target diagnostic-client` with [matching references](Tools/dependencies/README.md#compile-before-an-engine-build). |
 | Repeat a failed case | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` with a sealed failed batch and fresh absolute directory. See [retry and comparison](Tests/SCENARIOS.md#run-a-verified-batch). |

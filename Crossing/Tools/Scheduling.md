@@ -1,6 +1,6 @@
 # Running work together on a development Mac
 
-Start in the Git root with the [pinned tools](dependencies/README.md). The project uses uv and Homebrew Python. Isolate mutable projects, Editor libraries, caches and outputs. Inspect a workspace before the first import. Independent readers can share immutable inputs. Keep timings, recordings and reports private.
+Start in the Git root with the [pinned tools](dependencies/README.md). The project uses uv and Homebrew Python. Isolate mutable projects, Editor libraries, caches and outputs. Inspect a workspace before the first import. Independent readers can share immutable inputs. Retain useful run outputs; track required game recordings and companions as [test inputs](../Tests/SCENARIOS.md#track-test-inputs).
 
 ## Choose the operation
 
