@@ -3,7 +3,9 @@
 import argparse
 from collections import Counter
 import hashlib
+from itertools import permutations
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -537,9 +539,11 @@ BOARD_LIBRARY_SUPPLEMENTAL = ("deposit-access", "occupied-crew")
 
 NORTH_REPORT_ROOT = f"case:public/NORTH_REPORT/{NORTH_REPORT_OWNER}"
 NORTH_REPORT_DIRECT = {f"NORTH_REPORT.{name}" for name in NORTH_REPORT_CASES} - {NORTH_REPORT_ORDERS}
+OPENING_SITING = ("case:public/SITING/DuelChecks.SiteTrial", "CompactCrossing")
 DIRECT_GAMEPLAY_BINDINGS = {
     **{(BOARD_LIBRARY_ROOT, name): name for name in (*BOARD_LIBRARY_SHORT, BOARD_LIBRARY_LIVE)},
     **{(NORTH_REPORT_ROOT, name): name for name in NORTH_REPORT_CASES},
+    OPENING_SITING: "DuelChecks.SiteTrial.CompactCrossing",
     **{("case:public/SCENARIOS/DuelChecks.RecordedCrossings", f"Crossing{arm}"):
        f"DuelChecks.Crossing{arm}" for arm in ("First", "Second")},
     **{("case:public/FRONTIER/DuelChecks.FrontierArea", f"FrontierClaims/{seed}/{width.lower()}"):
@@ -1154,6 +1158,17 @@ ROOT_SERVICES = (
     "RIDGE_FOCUS/NetworkChecks.Run", "ROLE_HOST/NetworkChecks.RoleHost", "SAVE_HOST/SaveHostChecks.Run",
 )
 
+# Native service roots may contain direct wire or storage controls as well as
+# genuinely advancing matches. Keep the identified live inputs separate.
+ROOT_CLOCK_CASES = {
+    "DRILL/CheckLink.Closed": ("closed",),
+    "DRILL/CheckLink.Safe": ("safe",),
+    "DRILL/CheckLink.Unknown": ("unknown",),
+    "ESTUARY_HOST/NetworkChecks.CoastHost": ("TransitSolo", "DockOrders/wide", "DockOrders/compact"),
+    "ROLE_HOST/NetworkChecks.RoleHost": ("RoleOrders/open", "RoleOrders/fog"),
+    "SAVE_HOST/SaveHostChecks.Run": ("SavedSolo", "SavedPractice", "SavedVolley"),
+}
+
 
 def bind_original_roots(coverage, catalogue):
     routes = coverage["routes"]
@@ -1173,7 +1188,15 @@ def bind_original_roots(coverage, catalogue):
             workspace.require(routes.get(root, {}).get("owner") == owner
                               and (kind == "direct-verifier" or routes[root]["runner"] == "native"),
                               f"Missing or substituted original root {root}")
-            roots[root] = dict(classification=kind)
+            row = roots[root] = dict(classification=kind)
+            if name in ROOT_CLOCK_CASES:
+                row.update(gameplayScope="native-clock", knownGameplayCases=list(ROOT_CLOCK_CASES[name]))
+            elif name == "HISTORY_HOST/DuelChecks.HistoryHost":
+                row["gameplayScope"] = "replay-control"
+            elif name == "RIDGE_FOCUS/NetworkChecks.Run":
+                row["gameplayScope"] = "mixed-leaf-reconciliation"
+            else:
+                row["gameplayScope"] = "technical-control"
     for target, providers in ROOT_COUNTERPARTS:
         canonical = prefix + target
         workspace.require(canonical in frozen, f"Missing canonical original root {canonical}")
@@ -1189,6 +1212,10 @@ def bind_original_roots(coverage, catalogue):
     workspace.require(roots.keys() <= frozen and all(routes[root]["admission"] == "ordinary" for root in roots),
                       "Missing or reclassified frozen ordinary roots")
     coverage["originalRootDispositions"] = roots
+    # The test entered dispatch after the independent R2 freeze. Its portable
+    # assertions remain due; the later admission proves no U45 predecessor.
+    situation = "case:public/SCENARIOS/Scenario.SituationChecks"
+    coverage["unresolvedGameplayProvenance"] = [situation] if situation in frozen else []
     settle_original_roots(coverage, catalogue)
 
 
@@ -1312,6 +1339,9 @@ def opening_inventory(catalogue, official):
                           and source and outcome, "Invalid or duplicated opening assertion")
         assertions.add(identity)
     templates, referenced = {}, set()
+    managed = catalogue["openingManagedCases"]
+    siting = "case:r55/siting/615C/selected-crossing"
+    workspace.require(managed == {siting: list(OPENING_SITING)}, "Changed canonical managed opening case")
     for identity, owners, source, groups, parameters in catalogue["openingCases"]:
         workspace.require(identity.startswith("case:r55/") and identity not in templates
                           and owners and len(owners) == len(set(owners)) and source
@@ -1329,13 +1359,28 @@ def opening_inventory(catalogue, official):
                                    state="official-held" if held else "instance-coverage-unknown")
     workspace.require(bool(templates) and referenced == assertions,
                       "Original opening assertions missing from case templates")
+    workspace.require(siting in templates, "Missing canonical managed opening case")
+    # Fixed original gameplay has one identity per case, irrespective of
+    # its assertions, histories and entry points. Remaining dimensions come
+    # from the compiled or observed production survey, never from templates.
+    fixed = {"case:r55/memory/68231W/remembered": "short-direct",
+             **{f"case:r55/manual/68231W/seat-{seat}": "eligible-candidate" for seat in (0, 1)},
+             siting: "eligible-candidate"}
+    headers = {name for name in templates if name.startswith("case:r55/opportunity/") and name.endswith("/header")}
+    survey_query = "case:r55/standard/seed-{s}/survey"
+    workspace.require(survey_query in templates, "Missing Standard survey query template")
+    workspace.require(fixed.keys() <= templates.keys() and headers, "Missing original opening membership")
+    instances = {name: dict(template=name, classification=kind) for name, kind in fixed.items()}
+    instances[siting]["managedCase"] = managed[siting]
     return dict(templateCount=len(templates), assertionGroupCount=len(assertions), templates=templates,
+                membership=dict(instances=instances, surveyQueries=sorted(headers | {survey_query}),
+                                pendingTemplates=sorted(templates.keys() - fixed.keys() - headers - {survey_query})),
                 executedPartition=None, allDueResolved=False)
 
 
 OPENING_AUTHORITY = (r"survey=(?P<survey>[A-F0-9]{16}) scale=(?P<scale>[A-F0-9]{64}) "
                      r"capacity=(?P<capacity>capacity/[A-Za-z0-9/]+) rules=(?P<rules>[A-F0-9]{8})")
-OPENING_HEADER = re.compile(r"OPENING SURVEY board=(?P<board>[1-9][0-9]*[CW]) draws=(?P<draws>[1-9][0-9]*) "
+OPENING_HEADER = re.compile(r"OPENING SURVEY board=(?P<board>(?:0|[1-9][0-9]*)[CW]) draws=(?P<draws>[1-9][0-9]*) "
                             + OPENING_AUTHORITY)
 OPENING_INSTANCE = re.compile(
     r'OPENING CASE (?P<case>\S+) requested=(?P<draw>0|[1-9][0-9]*) assigned=(?P<assigned>0|[1-9][0-9]*) '
@@ -1345,23 +1390,26 @@ OPENING_INSTANCE = re.compile(
 
 
 def verify_opening_partition(catalogue, jobs, parts):
-    """Reconcile a current, independently validated official partition with the frozen templates."""
+    """Reconcile the current compiled ticket set and its independent per-survey authority."""
     coverage = opening_inventory(catalogue, scenario.OPENING_SUITES | {"STANDARD"})
-    partition = {key: row for key, row in coverage["templates"].items()
-                 if key.startswith(("case:r55/delivery/", "case:r55/opportunity/"))}
+    partition = {key for key in coverage["templates"] if key.startswith(("case:r55/delivery/", "case:r55/opportunity/"))}
+    suites = {job["suite"] for job in jobs}
+    workspace.require(len(suites) == 1 and suites <= scenario.OPENING_SUITES,
+                      "Expected one authoritative opening partition, not its aliases")
     boards, instances, controls = {}, {}, set()
     authority_keys = ("survey", "scale", "capacity", "rules")
     for job in jobs:
         key, board = job["key"], job["survey"]
         log = parts / key / "output.log"
         evidence, _, _ = scenario.case_log(log)
-        controls.add(scenario.opening_case_proof(log, job, evidence["recorded"]))
         selector = key.removeprefix(job["suite"] + ".OpeningDeliveries.")
         identity = "case:r55/" + selector.replace(".", "/")
         workspace.require(identity not in instances, f"Duplicate realized opening {identity}")
         numeric = re.search(r"/request-([0-9]+)", identity)
         template = identity if numeric is None else identity.replace(numeric[0], "/request-{d}", 1)
-        workspace.require(template in partition, f"Unknown original opening template for {identity}")
+        workspace.require(template in partition and template.split("/")[2] == board,
+                          f"Unknown original opening template or substituted survey for {identity}")
+        controls.add(scenario.opening_case_proof(log, job, evidence["recorded"]))
         records = [line for line in log.read_text().splitlines() if line.startswith(("OPENING SURVEY ", "OPENING CASE "))]
         is_header = numeric is None
         parser = OPENING_HEADER if is_header else OPENING_INSTANCE
@@ -1370,7 +1418,8 @@ def verify_opening_partition(catalogue, jobs, parts):
         authority = {field: match[field] for field in authority_keys}
         if is_header:
             draws = int(match["draws"])
-            workspace.require(match["board"] == board and draws <= len(jobs), f"Invalid opening draw count for {board}")
+            workspace.require(match["board"] == board and draws <= len(jobs) and paired_draw_count(draws),
+                              f"Invalid opening draw count for {board}")
             boards[board] = dict(draws=draws, **authority)
         else:
             workspace.require(match["case"] == identity and match["draw"] == numeric[1]
@@ -1383,12 +1432,16 @@ def verify_opening_partition(catalogue, jobs, parts):
                                    requested=None if is_header else int(match["draw"]),
                                    assigned=None if is_header else int(match["assigned"]),
                                    source=None if is_header or not match["source"] else match["source"])
-    required = set()
+    required = {}
     for template in partition:
         board = template.split("/")[2]
         workspace.require(board in boards, f"Missing checked draw count for {board}")
-        required.update(template.replace("{d}", str(draw)) for draw in range(boards[board]["draws"]))
-    workspace.require(len(controls) == 1 and required == instances.keys(),
+        if "{d}" in template:
+            for draw in range(boards[board]["draws"]):
+                required[template.replace("{d}", str(draw))] = template
+        else:
+            required[template] = template
+    workspace.require(len(controls) == 1 and required.keys() == instances.keys(),
                       "Missing, extra or inconsistent realized opening cases")
     for identity, row in instances.items():
         expected = boards[row["board"]]
@@ -1398,6 +1451,151 @@ def verify_opening_partition(catalogue, jobs, parts):
     for row in instances.values():
         coverage["templates"][row["template"]]["state"] = "partition-executed"
     coverage["executedPartition"] = dict(boards=boards, instances=instances, controlIdentity=controls.pop())
+    membership = coverage["membership"]
+    for identity, template in required.items():
+        if template != identity:
+            membership["instances"][identity] = dict(template=template, classification="eligible-candidate")
+    membership["pendingTemplates"] = sorted(set(membership["pendingTemplates"]) - partition)
+    return attach_opening_profiles(coverage, boards)
+
+
+def paired_draw_count(draws):
+    if type(draws) is not int or draws < 2:
+        return False
+    span = math.isqrt(4 * draws + 1)
+    return span % 2 == 1 and span * span == 4 * draws + 1
+
+
+def opening_profile_authority(log, selector):
+    ticket = re.fullmatch(r"SCALE\.OpeningProfile\.(0|[1-9][0-9]*)\.(compact|wide)", selector)
+    lines = log.read_text().splitlines()
+    records = [line for line in lines if line.startswith("OPENING SURVEY ")]
+    checked = [line.removeprefix("OPENING PROFILE ").split(",") for line in lines if line.startswith("OPENING PROFILE ")]
+    header = OPENING_HEADER.fullmatch(records[0]) if len(records) == 1 else None
+    draws = int(header["draws"]) if header is not None else 0
+    workspace.require(ticket is not None and header is not None
+                      and header["board"] == ticket[1] + ("C" if ticket[2] == "compact" else "W")
+                      and paired_draw_count(draws) and len(checked) == 1 and len(checked[0]) == draws
+                      and all(name == str(index) for index, name in enumerate(checked[0])),
+                      f"Missing or changed opening profile for {selector}")
+    return header["board"], dict(draws=draws, survey=header["survey"], scale=header["scale"],
+                                 capacity=header["capacity"], rules=header["rules"])
+
+
+def attach_opening_profiles(coverage, boards):
+    # Profile checks share RidgeMap.Generate(seed, compact) with the
+    # partition headers. Neither producer opens a second profile cohort here.
+    membership = coverage["membership"]
+    surveys = membership.setdefault("profileSurveys", {})
+    for board, authority in boards.items():
+        template = f"case:r55/profile/{board}/request-{{d}}"
+        workspace.require(template in coverage["templates"] and paired_draw_count(authority["draws"])
+                          and (board not in surveys or surveys[board] == authority),
+                          f"Missing or changed original opening profile for {board}")
+        if board not in surveys:
+            surveys[board] = authority
+            membership["pendingTemplates"].remove(template)
+            for draw in range(authority["draws"]):
+                identity = template.replace("{d}", str(draw))
+                membership["instances"][identity] = dict(template=template, classification="short-direct")
+    coverage["allDueResolved"] = not membership["pendingTemplates"]
+    return coverage
+
+
+def attach_standard_openings(coverage, log):
+    """Expand one verified Standard run at the original independent case boundaries."""
+    records = {"seeds": [], "returns": [], "privacy": [], "travel": []}
+    for line in log.read_text().splitlines():
+        if line.startswith("OPENING STANDARD "):
+            name, _, body = line.removeprefix("OPENING STANDARD ").partition(" ")
+            workspace.require(name in records, "Unknown Standard opening membership")
+            row = json.loads(body, object_pairs_hook=workspace.unique)
+            workspace.require(type(row) is dict, "Invalid Standard opening membership")
+            records[name].append(row)
+    workspace.require(len(records["seeds"]) == len(records["returns"]) == 1 and len(records["travel"]) == 2,
+                      "Missing or duplicate Standard opening membership")
+    expected = coverage["membership"]
+    instances = {}
+    templates = ("case:r55/standard/0/first-return", "case:r55/standard/seed-{s}/privacy-seat-{n}",
+                 "case:r55/standard/613{W,C}/request-{d}/seat-{n}")
+    workspace.require(set(templates) <= set(expected["pendingTemplates"]), "Repeated or unowned Standard opening membership")
+
+    def stamp(value):
+        return type(value) is str and re.fullmatch(r"[A-F0-9]{16}", value) and int(value, 16) > 0
+
+    def pairs(homes):
+        workspace.require(type(homes) is list and len(homes) >= 2
+                          and all(type(home) is int and home >= 0 for home in homes) and len(homes) == len(set(homes)),
+                          "Invalid Standard surveyed homes")
+        return permutations(homes, 2)
+
+    def whole_numbers(values, width):
+        return type(values) is list and all(type(row) is list and len(row) == width
+                                           and all(type(value) is int and value >= 0 for value in row) for row in values)
+
+    seeds, = records["seeds"]
+    workspace.require(set(seeds) == {"Count"} and type(seeds["Count"]) is int and seeds["Count"] > 0,
+                      "Invalid Standard seed count")
+    returns, = records["returns"]
+    workspace.require(set(returns) == {"Survey", "Homes", "Games"} and stamp(returns["Survey"])
+                      and whole_numbers(returns["Games"], 4), "Invalid Standard first-return membership")
+    homes = returns["Homes"]
+    offered = pairs(homes)
+    seen = set()
+    games = iter(returns["Games"])
+    for draw, requested in enumerate(offered):
+        if seen.issuperset(requested):
+            continue
+        game = next(games, None)
+        workspace.require(game is not None and game[0] == draw and game[1] < len(homes) * (len(homes) - 1),
+                          "Missing or changed Standard paired first return")
+        first, second = divmod(game[1], len(homes) - 1)
+        workspace.require(game[2:] == [homes[first], homes[second + (second >= first)]],
+                          "Standard first return changed the assigned homes")
+        seen.update(game[2:])
+        instances[f"{templates[0]}/request-{draw}"] = dict(
+            template=templates[0], classification="eligible-candidate", survey=returns["Survey"], assigned=game[1])
+        if len(seen) == len(homes):
+            break
+    workspace.require(next(games, None) is None, "Extra or duplicated Standard paired first return")
+
+    privacy = records["privacy"]
+    workspace.require(len(privacy) == min(seeds["Count"], 8), "Incomplete Standard privacy seeds")
+    for seed, row in enumerate(privacy):
+        workspace.require(set(row) == {"Seed", "Survey", "Draws", "Seats", "Compared"}
+                          and type(row["Seed"]) is int and row["Seed"] == seed and stamp(row["Survey"])
+                          and paired_draw_count(row["Draws"]) and type(row["Seats"]) is int and row["Seats"] == 2
+                          and type(row["Compared"]) is int and row["Compared"] == row["Draws"] * row["Seats"],
+                          "Missing or changed Standard privacy comparison")
+        # A seat's rival histories are operands of the privacy comparison,
+        # not independent results to which a common verdict can be copied.
+        for seat in range(row["Seats"]):
+            identity = templates[1].replace("{s}", str(seed)).replace("{n}", str(seat))
+            instances[identity] = dict(template=templates[1], classification="eligible-candidate", survey=row["Survey"])
+
+    widths = set()
+    for row in records["travel"]:
+        workspace.require(set(row) == {"Board", "Survey", "Homes", "Travelled"} and row["Board"] in ("613C", "613W")
+                          and row["Board"] not in widths and stamp(row["Survey"]) and whole_numbers(row["Travelled"], 2),
+                          "Invalid or duplicate Standard scout survey")
+        widths.add(row["Board"])
+        seen = set()
+        required = []
+        for draw, pair in enumerate(pairs(row["Homes"])):
+            if seen.issuperset(pair):
+                continue
+            required.extend(([draw, 0], [draw, 1]))
+            seen.update(pair)
+            if len(seen) == len(row["Homes"]):
+                break
+        workspace.require(row["Travelled"] == required, "Missing or changed Standard scout request or seat")
+        for draw, seat in required:
+            identity = f"case:r55/standard/{row['Board']}/request-{draw}/seat-{seat}"
+            instances[identity] = dict(template=templates[2], classification="eligible-candidate", survey=row["Survey"])
+    workspace.require(instances.keys().isdisjoint(expected["instances"]), "Duplicate Standard opening case")
+    expected["instances"].update(instances)
+    expected["pendingTemplates"] = sorted(set(expected["pendingTemplates"]) - set(templates))
+    coverage["allDueResolved"] = not expected["pendingTemplates"]
     return coverage
 
 
@@ -1816,15 +2014,16 @@ def non_suite_gameplay_cases(evidence=None):
                                   for row in evidence.values()),
                           "Missing or substituted non-suite gameplay evidence")
     rows = [dict(root=root, predicate=name, classification=kind, original=original,
+                 gameplayDue=original and kind != "replay-control",
                  admission="ordinary", execution="passed" if evidence is not None else "incomplete",
                  evidence=evidence[name] if evidence is not None else None)
             for root, name, kind, original in examples]
     diagnostics = "tool:public/diagnostics/verify/verify-diagnostics"
     for name in ("blocked-seat0", "blocked-seat1", "detour-seat0", "detour-seat1",
                  "wide", "compact", "strike", "draw", "lobby-wait", "paced-1/10"):
-        rows.append(dict(root=diagnostics, predicate=name, original=True,
+        rows.append(dict(root=diagnostics, predicate=name, original=True, gameplayDue=True,
                          admission="official-aggregate-held", execution="held",
-                         classification="real-clock-exempt" if name == "paced-1/10" else "official-held",
+                         classification="real-clock-exempt" if name == "paced-1/10" else "eligible-candidate",
                          evidence=None))
     return rows
 
@@ -2006,7 +2205,9 @@ def account_gameplay_timing(reviewed, managed_execution):
         case["timing"] = dict(disposition=disposition)
     totals.update(standingDirectAssertions=standing_direct_count, standingDirectAssertionsCovered=standing_direct_covered)
     non_suite = reviewed.get("nonSuiteCases", ())
-    original_ordinary = [case for case in non_suite if case["original"] and case["admission"] == "ordinary"]
+    non_suite_due = [case for case in non_suite if case["gameplayDue"]]
+    workspace.require(len({(case["root"], case["predicate"]) for case in non_suite}) == len(non_suite),
+                      "Duplicate non-suite gameplay membership")
     for case in non_suite:
         if case["execution"] != "passed":
             disposition = case["execution"]
@@ -2017,20 +2218,21 @@ def account_gameplay_timing(reviewed, managed_execution):
             disposition = case["classification"]
         case["timing"] = dict(disposition=disposition)
     if non_suite:
-        totals["nonSuite"] = dict(originalOrdinary=len(original_ordinary),
+        totals["nonSuite"] = dict(due=len(non_suite_due),
+                                   ordinaryDue=sum(case["admission"] == "ordinary" for case in non_suite_due),
                                    replayControls=sum(case["classification"] == "replay-control"
-                                                      for case in original_ordinary),
+                                                      for case in non_suite),
                                    eligibleCases=sum(case["classification"] == "eligible-candidate"
-                                                     for case in original_ordinary),
+                                                     for case in non_suite_due),
                                    shortDirectCases=sum(case["classification"] == "short-direct"
-                                                        for case in original_ordinary),
+                                                         for case in non_suite_due),
                                    shortDirectCovered=sum(case["classification"] == "short-direct"
                                                           and case["execution"] == "passed"
-                                                          for case in original_ordinary),
+                                                          for case in non_suite_due),
                                    supplementary=sum(not case["original"] for case in non_suite),
-                                   held=sum(case["classification"] == "official-held" for case in non_suite),
+                                   held=sum(case["execution"] == "held" for case in non_suite_due),
                                    realClockExempt=sum(case["classification"] == "real-clock-exempt"
-                                                       for case in non_suite),
+                                                       for case in non_suite_due),
                                    atOrAboveThreshold=0)
         for field in ("eligibleCases", "shortDirectCases", "shortDirectCovered"):
             totals[field] += totals["nonSuite"][field]
@@ -2039,7 +2241,9 @@ def account_gameplay_timing(reviewed, managed_execution):
     # The reviewed subset and its timing rows cannot establish the denominator.
     all_due = reviewed.get("allDue") if reviewed["allDueResolved"] else None
     if reviewed["allDueResolved"]:
-        workspace.require(type(all_due) is int and all_due == len(cases) + len(original_ordinary) and all_due > 0,
+        workspace.require(not reviewed.get("dispatchCoverage", {}).get("unresolvedGameplayProvenance"),
+                          "Unresolved original gameplay provenance")
+        workspace.require(type(all_due) is int and all_due == len(cases) + len(non_suite_due) and all_due > 0,
                           "Missing independently resolved gameplay denominator")
     totals.update(allAtOrAboveThreshold=earned, allDue=all_due,
                   strictMajorityRequired=None if all_due is None else all_due // 2 + 1,

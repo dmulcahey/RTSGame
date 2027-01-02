@@ -1147,6 +1147,17 @@ def opening_witness(row, root, role, jobs=None):
             or not row.get("simulation", {}).get("count")
             or any(line.startswith(("FAILED", "FAIL ", "ERROR", "Unhandled", "Scenario failed.")) for line in lines)):
         raise ValueError(f"Missing or invalid {role} opening evidence")
+    if row["args"] == ["suite", "SCALE"]:
+        from checkout_checks import attach_opening_profiles, opening_inventory, opening_profile_authority, record
+        profile_jobs = [job for job in jobs or () if job["key"].startswith("SCALE.OpeningProfile.")]
+        if profile_jobs:
+            catalogue = record(PROJECT / "Tools/checkout_inventory.json")
+            coverage = opening_inventory(catalogue, OPENING_SUITES | {"STANDARD"})
+            profiles = dict(opening_profile_authority(folder / "parts" / job["key"] / "output.log", job["key"])
+                            for job in profile_jobs)
+            if len(profiles) != len(profile_jobs):
+                raise ValueError("Duplicate compiled opening profile")
+            attach_opening_profiles(coverage, profiles)
     opening_jobs = [job for job in jobs or () if job["openings"]]
     if jobs is not None and role != "shared":
         if (not opening_jobs or role == "verified" and len(opening_jobs) != len(jobs)
@@ -1182,6 +1193,11 @@ def independent_openings(row, root, jobs=None):
         opening_witness(row, root, "standalone", jobs)
     elif row["args"] == ["suite", "SCALE_OPENING"]:
         opening_witness(row, root, "verified", jobs)
+    elif row["args"] == ["suite", "STANDARD"]:
+        from checkout_checks import attach_standard_openings, opening_inventory, record
+        catalogue = record(PROJECT / "Tools/checkout_inventory.json")
+        coverage = opening_inventory(catalogue, OPENING_SUITES | {"STANDARD"})
+        attach_standard_openings(coverage, root / row["key"] / "output.log")
 
 
 def joined_openings(results, root, pair, families=None):
@@ -4291,6 +4307,9 @@ def run_stage_cases(cases, width, compiled):
                         raise ValueError("Changed Stage case assertions or histories")
                     if job["suite"] == "SCALE_OPENING":
                         opening_controls.add(opening_case_proof(log, job, evidence["recorded"]))
+                    elif key.startswith("SCALE.OpeningProfile."):
+                        from checkout_checks import opening_profile_authority
+                        opening_profile_authority(log, key)
                 accepted.add(ticket)
             if isinstance(completion, OpeningCompletion) and completion.status not in (0, 1):
                 raise RuntimeError(f"Opening packet stopped with status {completion.status}")

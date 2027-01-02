@@ -644,6 +644,11 @@ namespace Crossing
             try { CheckHomeSurvey(survey,label); }
             catch(Exception error) { failures.Add(error); }
             if(failures.Count!=0) throw new AggregateException(failures);
+            ReportOpeningSurvey(survey,seed,compact);
+        }
+
+        private static void ReportOpeningSurvey(RidgeMap survey,int seed,bool compact)
+        {
             // Draw membership comes from the checked survey, independently
             // of how many jobs the scheduler enumerated or returned.
             Console.WriteLine($"OPENING SURVEY board={BoardLabel(seed,compact)} draws={survey.PairedDrawCount} " +
@@ -1929,6 +1934,7 @@ namespace Crossing
             // The normal constructor is intentional. No fixture switch can
             // activate the new rules.
             var map=RidgeMap.Generate(seed,compact);
+            var checkedDraws=new List<int>();
             for(int starts=0;starts<map.PairedDrawCount;++starts)
             {
                 var first=starts%2==0 ? Side.Custodians : Side.FarShore;
@@ -1947,7 +1953,10 @@ namespace Crossing
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,
                     $"Suggested homes in conflict on {map.Code} draw {starts}");
                 d.Step();
+                checkedDraws.Add(starts);
             }
+            ReportOpeningSurvey(map,seed,compact);
+            Console.WriteLine("OPENING PROFILE "+string.Join(",",checkedDraws));
             Console.WriteLine($"PASS {map.PairedDrawCount} current openings on {seed} {map.Code}");
         }
     }

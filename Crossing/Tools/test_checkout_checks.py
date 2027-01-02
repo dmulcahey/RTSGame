@@ -492,10 +492,10 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1168, 324), (emitted, 1198, 294)):
+        for state, exact, unbound in ((original, 1169, 324), (emitted, 1199, 294)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
-                             (1725, 1141, 584))
+                             (1726, 1142, 584))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
             self.assertEqual(report["coupledAssertionBindings"], 233)
@@ -519,7 +519,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1168 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1169 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -2338,6 +2338,15 @@ class Dispatch(unittest.TestCase):
         static = checkout.opening_inventory(catalogue, checkout.scenario.OPENING_SUITES | {"STANDARD"})
         self.assertEqual((static["templateCount"], static["assertionGroupCount"]), (37, 110))
         self.assertIsNone(static["executedPartition"])
+        fixed = static["membership"]
+        siting = "case:r55/siting/615C/selected-crossing"
+        self.assertEqual(set(fixed["instances"]), {
+            "case:r55/memory/68231W/remembered", "case:r55/manual/68231W/seat-0",
+            "case:r55/manual/68231W/seat-1", siting})
+        self.assertEqual(fixed["instances"][siting]["managedCase"],
+                         ["case:public/SITING/DuelChecks.SiteTrial", "CompactCrossing"])
+        self.assertEqual(len(fixed["pendingTemplates"]), 28)
+        self.assertEqual(len(fixed["surveyQueries"]), 5)
         self.assertIn("assert:r55/slip/after-loss", static["templates"][
             "case:r55/opportunity/615C/request-{d}/walk"]["assertions"])
         parts = self.folder / "parts"
@@ -2386,6 +2395,14 @@ class Dispatch(unittest.TestCase):
         proof = verify(jobs[::-1])
         instances = proof["executedPartition"]["instances"]
         self.assertEqual(len(instances), 30)
+        membership = proof["membership"]
+        self.assertEqual(len(membership["instances"]), 38)  # 26 journeys, 8 profile draws, 4 fixed.
+        self.assertEqual(len(membership["pendingTemplates"]), 11)  # 8 profiles and 3 gameplay templates in Standard.
+        self.assertFalse(set(membership["surveyQueries"]) & membership["instances"].keys())
+        profiles = {name for name, row in membership["instances"].items() if name.startswith("case:r55/profile/")}
+        self.assertEqual(profiles, {f"case:r55/profile/{board}/request-{draw}"
+                                    for board in ("68231W", "68231C", "615W", "615C") for draw in (0, 1)})
+        self.assertTrue(all(membership["instances"][name]["classification"] == "short-direct" for name in profiles))
         self.assertEqual(instances["case:r55/delivery/68231W/request-1/slot-5"]["assigned"], 0)
         self.assertEqual(instances["case:r55/delivery/68231W/request-1/slot-5"]["source"], "E" * 64)
         self.assertEqual(proof["templates"]["case:r55/profile/68231W/request-{d}"]["state"], "official-held")
@@ -2396,6 +2413,10 @@ class Dispatch(unittest.TestCase):
             verify(jobs[:-1])
         with self.assertRaisesRegex(ValueError, "Duplicate realized opening"):
             verify(jobs + jobs[:1])
+        with self.assertRaisesRegex(ValueError, "one authoritative opening partition"):
+            verify([*jobs[:-1], dict(jobs[-1], suite="SCALE")])
+        with self.assertRaisesRegex(ValueError, "substituted survey"):
+            verify([*jobs[:-1], dict(jobs[-1], survey="68231W")])
         history = parts / jobs[-1]["key"] / "records/simulator/completed/history.rcm"
         history.rename(saved := self.folder / "unaligned.rcm")
         try:
@@ -2407,7 +2428,8 @@ class Dispatch(unittest.TestCase):
         header = parts / jobs[0]["key"] / "output.log"
         occupied = parts / jobs[1]["key"] / "output.log"
         for path, old, new, reason in (
-            (header, "draws=2", "draws=3", "realized opening cases"),
+            (header, "draws=2", "draws=6", "realized opening cases"),
+            (header, "draws=2", "draws=3", "Invalid opening draw count"),
             (header, "board=68231W", "board=615W", "Invalid opening draw count"),
             (occupied, "rules=1A87CBB6", "rules=1A87CBB7", "Changed survey, rules"),
             (occupied, "substitution=null", 'substitution="wrong"', "Changed occupied opening"),
@@ -2421,10 +2443,71 @@ class Dispatch(unittest.TestCase):
                         verify()
                 finally:
                     path.write_text(raw)
+        self.check_opening_profile_and_standard_membership(proof, authority)
         damaged = deepcopy(catalogue)
         damaged["openingAssertions"].pop()
         with self.assertRaisesRegex(ValueError, "Unbound opening assertion group"):
             checkout.opening_inventory(damaged, checkout.scenario.OPENING_SUITES)
+        damaged = deepcopy(catalogue)
+        damaged["openingManagedCases"][siting][1] = "HaulFrontage"
+        with self.assertRaisesRegex(ValueError, "canonical managed opening case"):
+            checkout.opening_inventory(damaged, checkout.scenario.OPENING_SUITES)
+
+    def check_opening_profile_and_standard_membership(self, partition, authority):
+        profile = self.folder / "profile.log"
+        selector = "SCALE.OpeningProfile.0.compact"
+        valid = f"OPENING SURVEY board=0C draws=2 {authority}\nOPENING PROFILE 0,1\n"
+        profile.write_text(valid)
+        board, row = checkout.opening_profile_authority(profile, selector)
+        self.assertEqual((board, row["draws"]), ("0C", 2))
+        for change in (valid.replace("0,1", "0,0"), valid.replace("0C", "0W"),
+                       valid.replace("draws=2", "draws=6"), valid.splitlines()[0], valid + valid):
+            profile.write_text(change)
+            with self.assertRaisesRegex(ValueError, "changed opening profile"):
+                checkout.opening_profile_authority(profile, selector)
+        staged = deepcopy(partition)
+        checkout.attach_opening_profiles(staged, {board: row})
+        checkout.attach_opening_profiles(staged, {board: row})
+        self.assertEqual(len(staged["membership"]["instances"]), 40)
+        with self.assertRaisesRegex(ValueError, "changed original opening profile"):
+            checkout.attach_opening_profiles(staged, {board: dict(row, rules="FFFFFFFF")})
+
+        survey = "A" * 16
+        homes = [3, 11, 24]
+        report = [
+            ("seeds", dict(Count=2)),
+            ("returns", dict(Survey=survey, Homes=homes, Games=[[0, 1, 3, 24], [2, 2, 11, 3]])),
+            ("privacy", dict(Seed=0, Survey=survey, Draws=6, Seats=2, Compared=12)),
+            ("privacy", dict(Seed=1, Survey=survey, Draws=6, Seats=2, Compared=12)),
+            *(("travel", dict(Board=width, Survey=survey, Homes=homes,
+                             Travelled=[[0, 0], [0, 1], [1, 0], [1, 1]])) for width in ("613C", "613W")),
+        ]
+        standard = self.folder / "standard.log"
+
+        def attach(rows):
+            standard.write_text("".join(f"OPENING STANDARD {name} {json.dumps(facts)}\n" for name, facts in rows))
+            return checkout.attach_standard_openings(deepcopy(staged), standard)
+
+        good = attach(report)
+        names = good["membership"]["instances"].keys() - staged["membership"]["instances"].keys()
+        self.assertEqual(names, {
+            "case:r55/standard/0/first-return/request-0", "case:r55/standard/0/first-return/request-2",
+            *(f"case:r55/standard/seed-{seed}/privacy-seat-{seat}" for seed in (0, 1) for seat in (0, 1)),
+            *(f"case:r55/standard/{board}/request-{draw}/seat-{seat}"
+              for board in ("613C", "613W") for draw in (0, 1) for seat in (0, 1)),
+        })
+        self.assertEqual(good["templates"], staged["templates"])
+        self.assertFalse(good["allDueResolved"])
+        for index, key, value in ((1, "Games", [[0, 1, 3, 24], [1, 1, 3, 24]]),
+                                  (1, "Games", [[0, 1, 3, 11], [2, 2, 11, 3]]),
+                                  (2, "Compared", 6), (5, "Board", "613C"),
+                                  (4, "Travelled", [[0, 0], [1, 0], [1, 1]])):
+            damaged = deepcopy(report)
+            damaged[index][1][key] = value
+            with self.subTest(group=damaged[index][0], field=key, value=value), self.assertRaises(ValueError):
+                attach(damaged)
+        with self.assertRaisesRegex(ValueError, "Incomplete Standard privacy seeds"):
+            attach(report[:2] + report[3:])
 
     def check_contention_evidence(self, catalogue):
         review = catalogue["reviewedGameplayDue"]["contentionReadback"]
@@ -2797,12 +2880,27 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(set(checkout.portable_gameplay_outcomes(review, scope, required=set(before)).values()),
                          {"passed"})
         totals = review["timingCoverage"]
-        self.assertEqual(totals["nonSuite"], dict(originalOrdinary=4, replayControls=1, eligibleCases=1,
+        self.assertEqual(totals["nonSuite"], dict(due=13, ordinaryDue=3, replayControls=1, eligibleCases=10,
                                                  shortDirectCases=2, shortDirectCovered=2, supplementary=1,
-                                                 held=9, realClockExempt=1, atOrAboveThreshold=0))
-        self.assertEqual(totals["unresolved"], 1)
+                                                 held=10, realClockExempt=1, atOrAboveThreshold=0))
+        self.assertEqual({case["predicate"] for case in review["nonSuiteCases"] if not case["gameplayDue"]},
+                         {"fork-recorded", "rally"})
+        self.assertEqual(totals["unresolved"], 10)
         self.assertEqual(totals["allAtOrAboveThreshold"], 0)
         self.assertIsNone(totals["allDue"])
+        # A genuinely closed sample includes held gameplay and excludes the
+        # replay-only and supplemental rows from its denominator.
+        closed = dict(review, allDueResolved=True, allDue=13)
+        checkout.account_gameplay_timing(closed, {})
+        self.assertEqual(closed["timingCoverage"]["strictMajorityRequired"], 7)
+        self.assertFalse(closed["timingCoverage"]["strictMajorityVerified"])
+        for wrong_count in (3, 4, 14, 15):
+            with self.subTest(wrong_count=wrong_count):
+                with self.assertRaisesRegex(ValueError, "independently resolved gameplay denominator"):
+                    checkout.account_gameplay_timing(dict(closed, allDue=wrong_count), {})
+        duplicate = [*review["nonSuiteCases"], review["nonSuiteCases"][0]]
+        with self.assertRaisesRegex(ValueError, "Duplicate non-suite gameplay membership"):
+            checkout.account_gameplay_timing(dict(review, nonSuiteCases=duplicate), {})
         self.assertTrue(all(row["timing"]["disposition"] != "at-or-above-threshold"
                             for row in review["nonSuiteCases"]))
         with self.assertRaisesRegex(ValueError, "Missing or substituted non-suite"):
@@ -2824,6 +2922,15 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(sum(row["classification"] == "counterpart" for row in roots.values()), 21)
         self.assertEqual(sum(row["classification"] == "direct-verifier" for row in roots.values()), 8)
         self.assertEqual(sum(row["classification"] == "real-service" for row in roots.values()), 8)
+        self.assertEqual(sum(len(row.get("knownGameplayCases", ())) for row in roots.values()), 11)
+        self.assertEqual(roots["case:public/HISTORY_HOST/DuelChecks.HistoryHost"]["gameplayScope"], "replay-control")
+        self.assertEqual(roots["case:public/RIDGE_FOCUS/NetworkChecks.Run"]["gameplayScope"],
+                         "mixed-leaf-reconciliation")
+        self.assertEqual(roots["case:public/WATCH_READBACK/WatchReadbackChecks.Run"]["gameplayScope"],
+                         "technical-control")
+        self.assertEqual(coverage["unresolvedGameplayProvenance"], ["case:public/SCENARIOS/Scenario.SituationChecks"])
+        with self.assertRaisesRegex(ValueError, "Unresolved original gameplay provenance"):
+            checkout.account_gameplay_timing(dict(review, allDueResolved=True, allDue=len(review["caseBindings"])+13), {})
         pipe = "case:public/DRILL/CheckPipeBoundary"
         self.assertEqual(roots[pipe]["classification"], "pipe-control")
         self.assertEqual(roots[pipe]["selectors"], ["DRILL.CheckPipeBoundary"])

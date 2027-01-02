@@ -4482,19 +4482,24 @@ class Batches(unittest.TestCase):
             scenario.reference(receipt, target)
         suite = "SCALE_OPENING"
         boards = ("68231W", "68231C", "615W", "615C")
-        spec = [("68231W", f"delivery.68231W.request-0.slot-{slot}") for slot in range(1, 6)]
-        spec.extend((board, f"opportunity.{board}.{case}") for board in boards
-                    for case in ("header", "request-0.walk", "request-0.journey"))
+        # Two distinct homelands give two directed assignments. Keep the
+        # original one-draw fixture below as an impossible survey control.
+        spec = [("68231W", f"delivery.68231W.request-{draw}.slot-{slot}")
+                for draw in range(2) for slot in range(1, 6)]
+        for board in boards:
+            spec.append((board, f"opportunity.{board}.header"))
+            spec.extend((board, f"opportunity.{board}.request-{draw}.{kind}")
+                        for draw in range(2) for kind in ("walk", "journey"))
 
         def ticket(board, name, ordinal):
             return dict(key=f"{suite}.OpeningDeliveries.{name}", suite=suite, openings=True,
                         resource="managed", survey=board, ticket=f"{ordinal:064X}", command=["--suite-jobs", suite])
 
         due = [ticket(board, name, ordinal) for ordinal, (board, name) in enumerate(spec, 1)]
-        self.assertEqual(len(due), 17)
+        self.assertEqual(len(due), 30)
         authority = f'survey={"A" * 16} scale={"B" * 64} capacity=capacity/1/128/64/128/64 rules=1A87CBB6'
 
-        def assembled(jobs, missing=None, additional_draw_board=None):
+        def assembled(jobs, missing=None, additional_draw_board=None, base_draws=2):
             # Reseal internally consistent receipt evidence. Losing a case,
             # or both its declaration and history, must still refuse reuse.
             partition = Path(tempfile.mkdtemp(prefix="partitioned-", dir=self.root))
@@ -4511,7 +4516,7 @@ class Batches(unittest.TestCase):
                 name = key.removeprefix(suite + ".")
                 payload = f"OPENINGS verified {control}\n"
                 if name.endswith(".header"):
-                    draws = 2 if board == additional_draw_board else 1
+                    draws = 6 if board == additional_draw_board else base_draws
                     payload += f"OPENING SURVEY board={board} draws={draws} {authority}\n"
                 else:
                     case = name.removeprefix("OpeningDeliveries.")
@@ -4565,13 +4570,20 @@ class Batches(unittest.TestCase):
                 seal(complete, families={complete["key"]: changed})
                 with self.assertRaisesRegex(ValueError, "current compiled Stage case partition"):
                     scenario.stage_openings(receipt, dll, current)
-            extra = ticket("615C", "opportunity.615C.request-1.walk", len(due) + 1)
+            extra = ticket("615C", "opportunity.615C.request-2.walk", len(due) + 1)
             for changed in (due[1:], [*due, extra]):
                 compiler_jobs.return_value = changed
                 incomplete = assembled(changed)
                 seal(incomplete, families={incomplete["key"]: changed})
                 with self.assertRaisesRegex(ValueError, "realized opening cases"):
                     scenario.stage_openings(receipt, dll, current)
+            single = [job for job in due if ".request-1." not in job["key"]]
+            self.assertEqual(len(single), 17)
+            compiler_jobs.return_value = single
+            invalid = assembled(single, base_draws=1)
+            seal(invalid, families={invalid["key"]: single})
+            with self.assertRaisesRegex(ValueError, "Invalid opening draw count"):
+                scenario.stage_openings(receipt, dll, current)
             compiler_jobs.return_value = due
             incomplete = assembled(due, additional_draw_board="615C")
             seal(incomplete, families={incomplete["key"]: due})

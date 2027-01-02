@@ -506,6 +506,7 @@ namespace Crossing
             int offAxis=0,deliveries=0,sameSide=0;
             var host=survey.WithPrivateDeposits();
             var reached=new HashSet<int>();
+            var games=new List<int[]>();
             for(int draw=0;draw<survey.PairedDrawCount;draw++)
             {
                 var request=survey.PairedHomes(draw);
@@ -518,10 +519,14 @@ namespace Crossing
                 int firstX=d.Deployment!.Home(0).Site.X-OriginX;
                 int secondX=d.Deployment!.Home(1).Site.X-OriginX;
                 if((long)firstX*secondX>0) sameSide++;
-                for(int seat=0;seat<d.SeatCount;seat++) reached.Add(d.View(seat).HomePad);
+                var homes=new[]{d.View(0).HomePad,d.View(1).HomePad};
+                foreach(int home in homes) reached.Add(home);
+                games.Add(new[]{draw,d.StartDraw,homes[0],homes[1]});
                 deliveries+=d.SeatCount;
             }
             Require(offAxis>0,$"{survey.Code} missing a delivered off-axis starting deposit");
+            ReportStandardOpening("returns",new { Survey=survey.SurveyStamp.ToString("X16"),
+                Homes=survey.Homelands.ToArray(), Games=games });
             Console.WriteLine($"PASS {survey.Code} founding deliveries={deliveries} districts={reached.Count} offAxis={offAxis} sameSidePairs={sameSide}");
         }
 
@@ -751,6 +756,7 @@ namespace Crossing
                 if((seed+1)%64==0)
                     Console.WriteLine($"SURVEY completed {seed+1}/{count} on {m.Code}, {paths} local Scout departures");
             }
+            ReportStandardOpening("seeds",new { Count=count });
             Console.WriteLine($"SURVEY seeds={count} uniqueHQ={placements.Count} localScoutRoutes={paths} seatPairs={bytes} minHQMetres={minSpacing:F1} longestLocalScoutMetres={longest*.001:F1}");
         }
         private static void CheckSurveyPairs(RidgeMap host,int seed,ref int paths,ref double minSpacing,
@@ -852,6 +858,8 @@ namespace Crossing
                     bytes++;
                 }
             }
+            ReportStandardOpening("privacy",new { Seed=seed, Survey=m.SurveyStamp.ToString("X16"),
+                Draws=m.PairedDrawCount, Seats=RidgeCapacity.PairedSeats, Compared=bytes });
             Console.WriteLine($"Private opening {m.Code} changed opponents={alternatives}");
             return bytes;
         }
@@ -1409,6 +1417,9 @@ namespace Crossing
             Require(!d.Paused,"live editing paused play");
             Console.WriteLine($"PASS live density with linked shares and both supply palettes, 3 zones, 2/3/4 cuts, 112 split rates, two physical deliveries x3, running fog transitions. Revisions={d.ConfigRevision}.");
         }
+        private static void ReportStandardOpening(string group,object membership) =>
+            Console.WriteLine($"OPENING STANDARD {group} {System.Text.Json.JsonSerializer.Serialize(membership)}");
+
         internal static void StandardChecks()
         {
             Scenario.Probe(LiveEconomy);
@@ -1423,15 +1434,21 @@ namespace Crossing
             foreach(var map in new[]{compact,full})
             {
                 var covered=new HashSet<int>();
+                var travelled=new List<int[]>();
                 for(int draw=0;draw<map.PairedDrawCount;draw++)
                 {
                     var pair=map.PairedHomes(draw);
                     if(covered.Contains(pair.First) && covered.Contains(pair.Second)) continue;
                     for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                    {
                         SurveyTravel(map,ReferenceEquals(map,compact),seat,draw);
+                        travelled.Add(new[]{draw,seat});
+                    }
                     covered.Add(pair.First);
                     covered.Add(pair.Second);
                 }
+                ReportStandardOpening("travel",new { Board=BoardLabel(scaleSeed,ReferenceEquals(map,compact)),
+                    Survey=map.SurveyStamp.ToString("X16"), Homes=map.Homelands.ToArray(), Travelled=travelled });
             }
         }
     }
