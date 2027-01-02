@@ -648,7 +648,40 @@ namespace Crossing
                         $"Invalid board capacity {capacity} accepted");
                 }
             }
+            CheckIntentBoundary(compactControl);
             Console.WriteLine("PASS survey records, stamps and invalid wire and blueprint fields");
+
+            // A held public witness and its host deposit layer survive an
+            // Admin cover edit, which Resite turns into a new stamped survey.
+            // Realized deposit rows never sit on the public proposal, so the
+            // same witness reader distinguishes the private layer.
+            static void CheckIntentBoundary(RidgeMap survey)
+            {
+                string intent=survey.Blueprint(), publicWitness=SurveyWitness(survey);
+                var host=survey.WithPrivateDeposits();
+                string privateWitness=SurveyWitness(host);
+                Require(host.SameSurvey(survey) && host.SurveyStamp==survey.SurveyStamp &&
+                    host.Blueprint()==intent && privateWitness!=publicWitness,
+                    $"Private deposits changed public identity or matched the proposal on {survey.Code}");
+                var field=RidgeConfig.Setting(RidgeConfig.CoverIndex);
+                int cover=survey.CoverCount==field.Min ? field.Max : field.Min;
+                Require(survey.Resite(survey.Station,cover,survey.Span!=0,out var edited) &&
+                    edited.CoverCount==cover && edited.Station==survey.Station && edited.Span==survey.Span &&
+                    edited.SourceSeed==survey.SourceSeed && edited.SurveyStamp!=survey.SurveyStamp &&
+                    !edited.SameSurvey(survey) && !host.SameSurvey(edited),
+                    $"Cover {cover} edit refused or reused the survey on {survey.Code}");
+                Require(SurveyWitness(survey)==publicWitness && SurveyWitness(host)==privateWitness &&
+                    host.SameSurvey(survey) && survey.Blueprint()==intent,
+                    $"Cover edit changed the held survey or its private layer on {survey.Code}");
+                string revised=edited.Blueprint();
+                string Fields(string line)=>line[..line.LastIndexOf(',')];
+                string Stamp(string line)=>line[line.LastIndexOf(',')..];
+                Require(Fields(revised)!=Fields(intent) && Stamp(revised)!=Stamp(intent) &&
+                    !RidgeMap.TryBlueprint(Fields(intent)+Stamp(revised),out _) &&
+                    !RidgeMap.TryBlueprint(Fields(revised)+Stamp(intent),out _),
+                    $"Crossed survey stamp accepted across cover edit on {survey.Code}");
+                Console.WriteLine($"PASS held survey {survey.Code} and private layer across cover {survey.CoverCount}->{cover} ({edited.Code}); crossed stamps refused");
+            }
         }
 
         // Menu draws are signed. Verify normalization before replaying the

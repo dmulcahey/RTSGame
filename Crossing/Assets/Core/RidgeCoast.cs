@@ -1660,20 +1660,19 @@ namespace Crossing
             // itself is sampled from that survey by the caller.
             internal int At(int x,int y)
             {
-                int u=Math.Clamp(x-left,0,(columns-1)*Pitch);
-                int v=Math.Clamp(y-top,0,(rows-1)*Pitch);
+                int u=(int)Math.Clamp((long)x-left,0L,(long)(columns-1)*Pitch);
+                int v=(int)Math.Clamp((long)y-top,0L,(long)(rows-1)*Pitch);
                 int col=Math.Min(u/Pitch,columns-2),row=Math.Min(v/Pitch,rows-2);
                 int a=u-col*Pitch,b=v-row*Pitch,k=row*columns+col;
-                long h=a>b ? (long)(Pitch-a)*samples[k]+(long)(a-b)*samples[k+1]+(long)b*samples[k+columns+1] :
-                    (long)(Pitch-b)*samples[k]+(long)(b-a)*samples[k+columns]+(long)a*samples[k+columns+1];
-                return (int)((h+(h<0 ? -Pitch/2 : Pitch/2))/Pitch);
+                return RidgeMap.ReliefGrid.InterpolateCell(
+                    samples[k],samples[k+1],samples[k+columns],samples[k+columns+1],a,b);
             }
         }
 
         // Terrain that has already been clipped to the dry polygon
         // uses this extension through the adjacent interpolation cell.
         public int DryGrade(int x,int y)=>
-            y>=ShelfTop && Math.Abs(x-OriginX)<=SideStart ? relief.InlandGrade(x,y) : outer.At(x,y);
+            y>=ShelfTop && Math.Abs((long)x-OriginX)<=SideStart ? relief.InlandGrade(x,y) : outer.At(x,y);
 
         public int Bed(int x,int y)=>Wet(x,y)?Water-Depth(x,y):Grade(x,y);
 

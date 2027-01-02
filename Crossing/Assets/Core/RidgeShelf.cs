@@ -39,14 +39,31 @@ namespace Crossing
         {
             // The head of the estuary has one bed shared by the sea and
             // river meshes.
-            if(y==ShelfTop && NorthOutletHalf>0 && Math.Abs(x-OriginX)<=NorthOutletHalf) return Coast.Bed(x,y);
+            if(y==ShelfTop && NorthOutletHalf>0 && Math.Abs((long)x-OriginX)<=NorthOutletHalf) return Coast.Bed(x,y);
             if(y<=ShelfTop || OnReturn(x)) return Coast.Grade(x,y);
             return InlandGrade(x,y);
         }
         private bool OnReturn(int x)=>x<OriginX-LandMargin || x>OriginX+LandMargin;
 
-        public float Terrace(float x,float z)=>
-            ReliefSurface.TerraceSample(OriginX+(int)Math.Round(x*1000f),MainY-(int)Math.Round(z*1000f))*.001f;
+        private static int ToWireDelta(float metres,string name)
+        {
+            if(float.IsNaN(metres) || float.IsInfinity(metres))
+                throw new ArgumentOutOfRangeException(name);
+            float scaled=metres*1000f;
+            if(float.IsNaN(scaled) || float.IsInfinity(scaled))
+                throw new OverflowException("Metric coordinate overflows wire millimetres.");
+            double rounded=Math.Round(scaled);
+            if(rounded<int.MinValue || rounded>int.MaxValue)
+                throw new OverflowException("Metric coordinate overflows wire millimetres.");
+            return (int)rounded;
+        }
+
+        public float Terrace(float x,float z)
+        {
+            int wireX=checked(OriginX+ToWireDelta(x,nameof(x)));
+            int wireY=checked(MainY-ToWireDelta(z,nameof(z)));
+            return ReliefSurface.TerraceSample(wireX,wireY)*.001f;
+        }
 
         internal int InlandGrade(int x,int y)=>ReliefSurface.Sample(x,y);
 

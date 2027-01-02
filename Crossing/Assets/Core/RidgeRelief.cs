@@ -1108,12 +1108,15 @@ namespace Crossing
                     }
                 }
             }
+            private static bool Finite(double value)=>!double.IsNaN(value) && !double.IsInfinity(value);
+
             internal int TerraceSample(int x,int y)
             {
                 if(y<=Bottom-Guard || south.Length==0)return Sample(x,y);
                 int u=Math.Clamp(x,Left+Guard,Right-Guard)-Left;
                 if(y<Bottom)return Interpolate(samples,u,y-Top);
-                return Interpolate(south,u,Math.Min(y-Bottom,TidalSkirt-Guard));
+                int v=(int)Math.Min((long)y-Bottom,TidalSkirt-Guard);
+                return Interpolate(south,u,v);
             }
 
             internal int Height(int col,int row)=>samples[row*columns+col];
@@ -1131,23 +1134,56 @@ namespace Crossing
                 int row=v/Pitch,col=u/Pitch;
                 int i=row*columns+col;
                 int a=u-col*Pitch,b=v-row*Pitch;
-                int h=a>b ? (Pitch-a)*samples[i]+(a-b)*samples[i+1]+b*samples[i+columns+1] :
-                    (Pitch-b)*samples[i]+(b-a)*samples[i+columns]+a*samples[i+columns+1];
-                return (h+(h<0 ? -Pitch/2 : Pitch/2))/Pitch;
+                return InterpolateCell(samples[i],samples[i+1],samples[i+columns],samples[i+columns+1],a,b);
+            }
+
+            // Use 64-bit barycentric numerators and checked rounding so wide
+            // or negative elevations never wrap 32-bit wire millimetres.
+            internal static int InterpolateCell(int nw,int ne,int sw,int se,int a,int b)
+            {
+                if((uint)a>Pitch) throw new ArgumentOutOfRangeException(nameof(a));
+                if((uint)b>Pitch) throw new ArgumentOutOfRangeException(nameof(b));
+                long h=a>b ? (long)(Pitch-a)*nw+(long)(a-b)*ne+(long)b*se :
+                    (long)(Pitch-b)*nw+(long)(b-a)*sw+(long)a*se;
+                return RoundScaled(h);
+            }
+
+            internal static int RoundScaled(long h)
+            {
+                long half=h<0 ? -Pitch/2 : Pitch/2;
+                return checked((int)((h+half)/Pitch));
             }
 
             // Rotated plate corners and their intersections need sub-mm
             // coordinates. Round the final elevation just as on the wire.
             internal int Sample(double x,double y)
             {
+                if(!Finite(x)) throw new ArgumentOutOfRangeException(nameof(x));
+                if(!Finite(y)) throw new ArgumentOutOfRangeException(nameof(y));
                 double u=Math.Clamp(x,Left+Guard,Right-Guard)-Left;
                 double v=Math.Clamp(y,Top+Guard,Bottom-Guard)-Top;
                 int row=(int)v/Pitch,col=(int)u/Pitch;
                 int i=row*columns+col;
                 double a=u-col*Pitch,b=v-row*Pitch;
-                double h=a>b ? (Pitch-a)*samples[i]+(a-b)*samples[i+1]+b*samples[i+columns+1] :
-                    (Pitch-b)*samples[i]+(b-a)*samples[i+columns]+a*samples[i+columns+1];
-                return (int)((h+(h<0 ? -Pitch/2 : Pitch/2))/Pitch);
+                return InterpolateCell(samples[i],samples[i+1],samples[i+columns],samples[i+columns+1],a,b);
+            }
+
+            internal static int InterpolateCell(int nw,int ne,int sw,int se,double a,double b)
+            {
+                if(!Finite(a) || a<0 || a>Pitch) throw new ArgumentOutOfRangeException(nameof(a));
+                if(!Finite(b) || b<0 || b>Pitch) throw new ArgumentOutOfRangeException(nameof(b));
+                double h=a>b ? (Pitch-a)*nw+(a-b)*ne+b*se :
+                    (Pitch-b)*nw+(b-a)*sw+a*se;
+                return RoundScaled(h);
+            }
+
+            internal static int RoundScaled(double h)
+            {
+                if(!Finite(h)) throw new OverflowException("Non-finite terrain height.");
+                double scaled=Math.Truncate((h+(h<0 ? -Pitch/2 : Pitch/2))/Pitch);
+                if(!Finite(scaled) || scaled<int.MinValue || scaled>int.MaxValue)
+                    throw new OverflowException("Terrain height outside signed millimetre range.");
+                return (int)scaled;
             }
         }
 

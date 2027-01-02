@@ -5229,5 +5229,114 @@ internal sealed class SharedRouteChecks
             "A warmed open passage survived closure");
         Require(Across(open).AsStack()?.SequenceEqual(initial)==true,
             "Closing a different snapshot changed the open deck detour");
+        PassageLineage(open,closed,lane.Deck);
+        FieldFootings(closed);
+    }
+
+    private static void PassageLineage(RidgeMap open,RidgeMap closed,int span)
+    {
+        const Hull worker=Hull.Worker;
+        var survey=open.Survey;
+        var deck=survey.Spans[span];
+        var west=(X:deck.X,Y:deck.Y);
+        var east=(X:deck.TX,Y:deck.TY);
+        var feature=(survey.SurveyStamp,west,east);
+        Require(survey.TryRegion(west.X,west.Y,out var left) && left.Valid,"Missing dry west footing");
+        Require(survey.TryRegion(east.X,east.Y,out var right) && right.Valid,"Missing dry east footing");
+
+        // Two surviving arms belong to the same installed deck. Neither
+        // the gap nor its repair renames a footing or its dry district.
+        var repaired=closed.WithPassages(open.OpenMask);
+        var arms=closed.TidalSpans.ToArray().Where(s=>closed.DeckSection(s)==span).OrderBy(s=>s.X).ToArray();
+        Require(arms.Length==2 && (arms[0].X,arms[0].Y)==west && (arms[1].TX,arms[1].TY)==east &&
+            arms[0].TX<open.SpanX(span) && arms[1].X>open.SpanX(span) && closed.DeckSection(deck)<0 &&
+            arms.All(s=>repaired.DeckSection(s)<0) &&
+            repaired.TidalSpans.ToArray().Single(s=>repaired.DeckSection(s)==span).Equals(deck),
+            "The breach lost its parent or a repaired deck still advertised a broken arm");
+        foreach(var map in new[]{open,closed,repaired})
+            Require(map.Survey==survey && map.BridgeAnchor(span,0)==west && map.BridgeAnchor(span,1)==east &&
+                map.TryRegion(west.X,west.Y,out var a) && a.Equals(left) &&
+                map.TryRegion(east.X,east.Y,out var b) && b.Equals(right),
+                "A directed report changed public geography");
+
+        var held=open.ConvoyWalls(worker).Portals!;
+        var cut=closed.ConvoyWalls(worker).Portals!;
+        var current=repaired.ConvoyWalls(worker).Portals!;
+        var from=open.Approach(span,0);
+        var to=open.Approach(span,1);
+        var old=held.Outgoing(left).ToArray().Single(r=>r.From.Anchor==west);
+        var forward=current.Outgoing(left).ToArray().Single(r=>r.From.Anchor==west);
+        var reverse=current.Incoming(left).ToArray().Single(r=>r.To.Anchor==west);
+        Require(old.Feature==feature && forward.Feature==feature && reverse.Feature==feature &&
+            forward.From.Turn==from && forward.To.Turn==to && reverse.From.Turn==to && reverse.To.Turn==from &&
+            forward.To.Region.Equals(right) && reverse.From.Region.Equals(right) &&
+            cut.Outgoing(left).IsEmpty && cut.Incoming(right).IsEmpty &&
+            closed.CheckLandPassage(worker,from.X,from.Y,to.X,to.Y)==RidgeMap.LandPassage.Obstructed,
+            "The directed service crossing lost its origins or survived a physical breach");
+
+        // The identical row and endpoints reappear in a new report. An
+        // earlier direction is usable only with its own retained snapshot.
+        int row=Array.FindIndex(held.Forward.ToArray(),r=>r.Feature==feature);
+        Require(old.Span==span && forward.Span==span && row>=0 && row<current.Forward.Length &&
+            current.Forward[row].Feature==feature &&
+            old.Check(closed,worker)==RidgeMap.LandPassage.Invalid &&
+            old.Check(repaired,worker)==RidgeMap.LandPassage.Invalid &&
+            forward.Check(open,worker)==RidgeMap.LandPassage.Invalid &&
+            forward.Check(repaired,Hull.Ferry)==RidgeMap.LandPassage.Invalid &&
+            forward.Check(repaired,worker)==RidgeMap.LandPassage.Clear &&
+            reverse.Check(repaired,worker)==RidgeMap.LandPassage.Clear &&
+            RidgeConvoy.Plan(repaired,worker,from.X,from.Y,to.X,to.Y) is { } path &&
+            Duel.CrossesDeck(repaired,span,from.X,from.Y,path) && path.Last()==to,
+            "Repair reused a stale direction or failed to restore an actual worker route");
+
+        // Staged occupancy changes the directed sweep, even though the
+        // strategic graph can still suggest the same crossing.
+        var occupied=repaired.WithSites(new[]{new RidgeSite(97,0,Hull.Tower,from.X,from.Y,0,repaired.Scale)});
+        Require(occupied.ConvoyWalls(worker).Portals==current &&
+            !current.Disconnected(occupied,from.X,from.Y,to.X,to.Y) &&
+            forward.Check(occupied,worker)==RidgeMap.LandPassage.StartBlocked &&
+            reverse.Check(occupied,worker)==RidgeMap.LandPassage.ExitBlocked &&
+            forward.Check(repaired,worker)==RidgeMap.LandPassage.Clear &&
+            old.Check(open,worker)==RidgeMap.LandPassage.Clear,
+            "A strategic connection granted passage through occupancy or poisoned a held reader");
+        Console.WriteLine($"Worker passage {feature} span={span} row={row}, two arms, repaired route and blocked turns");
+    }
+
+    private static void FieldFootings(RidgeMap closed)
+    {
+        // Two alternative legal reports of one surveyed reach, each with
+        // one open row. Only the eastern footing changes by one millimetre.
+        for(int i=closed.PublicCount;i<closed.SpanCount;i++)
+        {
+            var site=closed.Spans[i];
+            if(!closed.CanBridge(i,site.Y,site.TY) || !closed.CanBridge(i,site.Y,site.TY+1)) continue;
+            RidgeMap Install(int y)=>closed.WithGround(PassageSet.Only(i),i,site.Y,closed.ClearedMask,farY:y);
+            var first=Install(site.TY);
+            var other=Install(site.TY+1);
+            var before=first.ConvoyWalls(Hull.Worker).Portals!.Forward[0];
+            var after=other.ConvoyWalls(Hull.Worker).Portals!.Forward[0];
+            Require(before.Span==i && after.Span==i &&
+                before.Feature==(closed.SurveyStamp,(site.X,site.Y),(site.TX,site.TY)) &&
+                after.Feature==(closed.SurveyStamp,(site.X,site.Y),(site.TX,site.TY+1)) &&
+                before.Check(first,Hull.Worker)!=RidgeMap.LandPassage.Invalid &&
+                after.Check(other,Hull.Worker)!=RidgeMap.LandPassage.Invalid &&
+                before.Check(other,Hull.Worker)==RidgeMap.LandPassage.Invalid &&
+                after.Check(first,Hull.Worker)==RidgeMap.LandPassage.Invalid && !closed.BuiltMask.Contains(i),
+                "A reused address concealed a different landing or exposed a private installation");
+
+            // Changing only the rating can instead remove a turning option
+            // without changing the physical identity of either port.
+            var cable=first.WithGround(first.OpenMask,i,site.Y,first.ClearedMask,cable:true,farY:site.TY);
+            var wide=first.ConvoyWalls(Hull.Shuttle).Portals!.Forward[0];
+            var narrow=cable.ConvoyWalls(Hull.Shuttle).Portals!.NarrowDirection(0);
+            Require(wide.Turns && !narrow.Turns && wide.Feature==before.Feature && narrow.Feature==before.Feature &&
+                wide.From.Region.Equals(narrow.From.Region) && wide.To.Region.Equals(narrow.To.Region) &&
+                wide.Check(cable,Hull.Shuttle)==RidgeMap.LandPassage.Invalid,
+                "A clearance change renamed the crossing or preserved a stale turning option");
+            Console.WriteLine($"Field passage span={i} row=0, east {before.To.Anchor} to {after.To.Anchor}, " +
+                $"shuttle half-widths {wide.HalfWidth} and {narrow.HalfWidth}");
+            return;
+        }
+        throw new InvalidOperationException($"Missing independently adjustable field footing on {closed.Code}");
     }
 }

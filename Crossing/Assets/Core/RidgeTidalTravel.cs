@@ -72,7 +72,7 @@ namespace Crossing
                 EndHeight=At(tx,whole.StartHeight,whole.EndHeight);
             }
 
-            private double Dot(double x,double y)=>(x-X)*(TX-X)+(y-Y)*(TY-Y);
+            private double Dot(double x,double y)=>(x-X)*((double)TX-X)+(y-Y)*((double)TY-Y);
             private double Cross(double x,double y)=>(y-Y)*(TX-X)-(x-X)*(TY-Y);
             internal double Along(double x,double y)=>Dot(x,y)/Length;
             internal double Across(double x,double y)=>Cross(x,y)/Length;
@@ -103,15 +103,32 @@ namespace Crossing
 
             // Extend the same plane through both shoes. Project along the
             // deck so each cross girder is level, even over an oblique reach.
-            public double Elevation(double x,double y)=>
-                StartHeight+(EndHeight-StartHeight)*Dot(x,y)/Square;
+            public double Elevation(double x,double y)
+            {
+                if(double.IsNaN(x) || double.IsInfinity(x)) throw new ArgumentOutOfRangeException(nameof(x));
+                if(double.IsNaN(y) || double.IsInfinity(y)) throw new ArgumentOutOfRangeException(nameof(y));
+                long span=Square;
+                if(span<=0) throw new InvalidOperationException("Invalid tidal road span.");
+                double rise=(double)EndHeight-StartHeight;
+                double height=StartHeight+rise*Dot(x,y)/span;
+                if(double.IsNaN(height) || double.IsInfinity(height))
+                    throw new OverflowException("Non-finite tidal span elevation.");
+                return height;
+            }
             private static int Rounded(long value,long divisor)=>
                 checked((int)((value+(value<0 ? -divisor/2 : divisor/2))/divisor));
             private int At(int x,int y,bool clamp)
             {
-                long span=Square,p=(long)(x-X)*(TX-X)+(long)(y-Y)*(TY-Y);
-                if(clamp)p=Math.Clamp(p,0,span);
-                return Rounded(checked((long)StartHeight*span+(EndHeight-StartHeight)*p),span);
+                long span=Square;
+                if(span<=0) throw new InvalidOperationException("Invalid tidal road span.");
+                long p=checked(((long)x-X)*((long)TX-X)+((long)y-Y)*((long)TY-Y));
+                if(clamp)
+                {
+                    if(p<=0) return StartHeight;
+                    if(p>=span) return EndHeight;
+                }
+                long delta=(long)EndHeight-StartHeight;
+                return Rounded(checked((long)StartHeight*span+delta*p),span);
             }
             internal int Plane(int x,int y)=>At(x,y,false);
             public int Height(int x,int y)=>At(x,y,true);
