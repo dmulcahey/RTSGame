@@ -60,6 +60,7 @@ namespace Crossing
         private static readonly AsyncLocal<Action<string, string>?> completed = new();
         private NativeCapture? native;
         private bool manualSources;
+        private Situation.OriginalOpenings? originals;
         private readonly List<Trace> matches = new();
         private readonly List<Trace> explicitRecordings = new();
         private readonly List<string> privateHosts = new();
@@ -133,14 +134,15 @@ namespace Crossing
         {
             if (current.Value?.suite != owner) return false;
             // Failure bundles identify the original probe as well as the scoped retry.
-            Run(item.ProbeTitle ?? item.Name, item.Test, DefaultReproduction, ownedCase: item.Name);
+            Run(item.ProbeTitle ?? item.Name, item.Test, DefaultReproduction, ownedCase: item.Name,
+                originals: Situation.LoadOriginals(owner, item.Name));
             return true;
         }
 
         internal static void Run(Action test) => Run(test.Method.Name, test, DefaultReproduction);
 
         internal static void Run(string title, Action test, string replay, string? destination = null, bool silent = false,
-            Action<int,int>? verification = null, string? ownedCase = null)
+            Action<int,int>? verification = null, string? ownedCase = null, Situation.OriginalOpenings? originals = null)
         {
             var outer = current.Value;
             // Only the actual registered delegate can establish a rerun target.
@@ -153,6 +155,9 @@ namespace Crossing
                 // after shared deployment. Observe the original streams.
                 family = key == null ? ownedCase ?? outer?.family : null,
                 reportVerification = verification,
+                // Nested probes share their case's recordings. A new case
+                // never inherits another case's.
+                originals = originals ?? (ownedCase == null ? outer?.originals : null),
                 manualSources = test == DuelChecks.ScenarioScriptChecks || test == DuelChecks.ReplayWatchChecks ||
                     test == DuelChecks.MatchLibraryChecks
             };
@@ -521,11 +526,15 @@ namespace Crossing
             return recording;
         }
 
-        // Use the production survey and Admin defaults.
+        // Use the production survey and Admin defaults. A qualifying case
+        // reopens its original world instead of drawing one. Terrain that
+        // already has private deposits keeps them.
         internal static Duel Open(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
             RidgeMap? survey = null, int deployments = 0, bool freePlacement = true,
             [CallerMemberName] string origin = "") =>
-            Track(new Duel(map, first, second, config, solo, survey, deployments, freePlacement), origin);
+            Track(current.Value is { originals: { } recorded, manualSources: false } && survey?.HasPrivateDeposits != true
+                ? recorded.Open(map, first, second, config, solo, survey, deployments, freePlacement)
+                : new Duel(map, first, second, config, solo, survey, deployments, freePlacement), origin);
 
         internal static Duel Staged(Duel game, [CallerMemberName] string origin = "")
         {

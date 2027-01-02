@@ -162,7 +162,8 @@ namespace Crossing
 
             // An inherited capture drops its auxiliary reference games on
             // retirement, and only ever stands alone. A direct timeline never
-            // had one, so a singleton has exactly one history in each run. A
+            // had one, so counts alone admit a singleton with exactly one history
+            // in each run. AdmitRetiredRecordings handles its other worlds. A
             // direct aggregate can also run unconverted siblings. Both runs then
             // keep the same count, with at least one history for each member.
             internal static bool AdmitRetiredHistories(int direct, int inherited, int original, int restored)
@@ -175,6 +176,42 @@ namespace Crossing
                     throw new InvalidDataException($"Wrong retired history count for {direct} direct and {inherited} inherited members: " +
                         $"found {original} original and {restored} restored.");
                 return inherited == 0;
+            }
+
+            // Equal counts never admit a singleton's extra histories. Apply the
+            // count rule to its own pair and return how many siblings still
+            // need VerifySiblings. Every other group keeps its count rule.
+            internal static (bool Direct,int Siblings) AdmitRetiredRecordings(string[] ids,
+                IReadOnlyCollection<string> registered, int original, int restored)
+            {
+                int siblings = ids.Length == 1 && original == restored && original > 1 &&
+                    RetiredDirectTimeline(ResolveRecipe(ids[0])) ? original - 1 : 0;
+                return (AdmitRetiredMembers(ids,registered,original-siblings,restored-siblings),siblings);
+            }
+
+            // Match every unclaimed history by the SHA-256 digest of its complete
+            // encoding: versions, origin, seed, intervals, inputs, marks, states
+            // and private window. File names and order play no part. Identical
+            // siblings must occur equally often. Replay each identity once.
+            internal static int VerifySiblings(string id, RecordedMatch[] original, RecordedMatch[] restored,
+                HashSet<RecordedMatch> usedOld, HashSet<RecordedMatch> usedNew)
+            {
+                static string Identity(RecordedMatch history)
+                {
+                    using var archive = history.Compress();
+                    return RecordedMatch.Hex(archive.TrailerDigest());
+                }
+                static Dictionary<string,RecordedMatch[]> Unclaimed(RecordedMatch[] histories, HashSet<RecordedMatch> used) =>
+                    histories.Where(history => !used.Contains(history)).GroupBy(Identity,StringComparer.Ordinal)
+                        .ToDictionary(group => group.Key,group => group.ToArray(),StringComparer.Ordinal);
+                var before = Unclaimed(original,usedOld);
+                var after = Unclaimed(restored,usedNew);
+                int unmatched = before.Keys.Union(after.Keys,StringComparer.Ordinal).Count(key =>
+                    !before.TryGetValue(key,out var left) || !after.TryGetValue(key,out var right) || left.Length != right.Length);
+                if (unmatched != 0)
+                    throw new InvalidDataException($"Unmatched sibling histories beside {id}: {unmatched} identities differ in content or multiplicity.");
+                foreach (var rows in before.Values) rows[0].Verify();
+                return before.Values.Sum(rows => rows.Length);
             }
 
             // One member owns one exact recording in each run. Neither can be
@@ -190,27 +227,103 @@ namespace Crossing
                 return (oldRows[0],newRows[0]);
             }
 
+            // The unconverted siblings of one retired member, read from its
+            // original run. Each supplies its private deposits to one matching
+            // new game. The case still issues its own commands, and
+            // VerifySiblings still compares the complete results.
+            internal sealed class OriginalOpenings
+            {
+                private readonly List<RecordedMatch> openings;
+
+                internal OriginalOpenings(string id, RecordedMatch cut, RecordedMatch[] original)
+                {
+                    var siblings = original.Where(history => !ContainsCut(history,cut)).ToArray();
+                    if (siblings.Length != original.Length-1)
+                        throw new InvalidDataException($"Missing or ambiguous original member {id}.");
+                    // A staged or later start never came from Scenario.Open.
+                    openings = siblings.Where(history => !history.StagedAtStart && history.StartTick == 0).ToList();
+                }
+
+                // Every recording was validated when read. A failure here
+                // means the requested rules or survey differ from it.
+                private static RidgeMap? Ground(RecordedMatch history, RidgeMap survey, RidgeRoster roster, RidgeConfig rules)
+                {
+                    if (history.Seed != survey.SourceSeed || !ReferenceEquals(history.Scale,survey.Scale)) return null;
+                    var identity = default(Duel.CheckpointIdentity);
+                    try
+                    {
+                        history.Marks[0].Inspect(history.Scale,rules,ref identity);
+                        return identity.Roster!.SameAs(roster) ? identity.Terrain!.RestoreOpening(survey.ForRoster(roster)) : null;
+                    }
+                    catch (InvalidDataException) { return null; }
+                }
+
+                // Match the caller's public inputs before creating any game.
+                // Recordings do not identify their caller, so two equal
+                // openings cannot be told apart and neither is used.
+                internal Duel Open(Arena map, Side first, Side second, RidgeConfig? config, bool solo,
+                    RidgeMap? survey, int deployments, bool freePlacement)
+                {
+                    if (config == null || survey == null || !ReferenceEquals(survey,survey.Survey))
+                        throw new InvalidDataException("Unsupported original opening: expected an explicit public survey and rules.");
+                    var roster = RidgeRoster.Pair(first,second,solo);
+                    var rows = openings.Select(history => (History:history,Terrain:Ground(history,survey,roster,config)))
+                        .Where(row => row.Terrain != null).ToArray();
+                    if (rows.Length != 1)
+                        throw new InvalidDataException($"Missing, ambiguous or reused original opening: {rows.Length} recordings match.");
+                    var (original,terrain) = rows[0];
+                    openings.Remove(original);
+                    // Inspection exposes neither the placement mode nor the
+                    // requested draw, only the assigned one. The fingerprint
+                    // rejects a different result of either.
+                    var game = new Duel(map,first,second,config,solo,terrain,deployments,freePlacement);
+                    if (!MatchRecording.Fingerprint(game).SequenceEqual(original.Marks[0].Hash))
+                        throw new InvalidDataException("Changed original opening state.");
+                    return game;
+                }
+            }
+
+            // Set by the qualification worker for its sealed original run.
+            // The launcher removes inherited CROSSING_ settings.
+            internal const string OriginalOpeningDirectory = "CROSSING_ORIGINAL_OPENINGS";
+
+            // Read fresh for each case. Its Scenario owns the result.
+            internal static OriginalOpenings? LoadOriginals(string suite, string family)
+            {
+                if (Environment.GetEnvironmentVariable(OriginalOpeningDirectory) is not string directory) return null;
+                var ids = CatalogueMembers(suite + "." + family);
+                if (ids.Count != 1 || !RetiredDirectTimeline(ResolveRecipe(ids.Single()))) return null;
+                if (!OwnsRecordingRoot(Home))
+                    throw new InvalidDataException("Original openings require a case-owned qualification run.");
+                string id = ids.Single();
+                var cut = RecordedMatch.Read(Read(Path.Combine("Tests","Fixtures","Situations",id,"original.rcm"),
+                    RecordedMatch.FileLimit));
+                return new OriginalOpenings(id,cut,ReadCompleted(directory));
+            }
+
+            private static RecordedMatch[] ReadCompleted(string directory)
+            {
+                var folder = new DirectoryInfo(Path.GetFullPath(directory));
+                ScenarioCase.RequireUnlinked(folder);
+                var files = folder.GetFileSystemInfos();
+                if (files.Length == 0 || files.Any(f =>
+                    (f.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
+                    Path.GetExtension(f.Name) != ".rcm"))
+                    throw new InvalidDataException("Missing or unsupported completed member evidence.");
+                return files.Select(f => RecordedMatch.Read(Read(f.FullName,RecordedMatch.FileLimit))).ToArray();
+            }
+
             // The launcher has already executed the exact owner once in each
             // mode and retained its actual result. This verifies selected
-            // members' recordings, not the unrelated sibling's random data.
+            // members' recordings. A retired direct singleton also proves its
+            // siblings. Other groups do not compare a sibling's random data.
             internal static void CompareCapturedMembers(string key, string originalDirectory,
                 string restoredDirectory, string originalCuts, string[] ids, string? relocation = null)
             {
-                static RecordedMatch[] ReadMembers(string directory)
-                {
-                    var folder = new DirectoryInfo(Path.GetFullPath(directory));
-                    ScenarioCase.RequireUnlinked(folder);
-                    var files = folder.GetFileSystemInfos();
-                    if (files.Length == 0 || files.Any(f =>
-                        (f.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
-                        Path.GetExtension(f.Name) != ".rcm"))
-                        throw new InvalidDataException("Missing or unsupported completed member evidence.");
-                    return files.Select(f => RecordedMatch.Read(Read(f.FullName,RecordedMatch.FileLimit))).ToArray();
-                }
-                var original = ReadMembers(originalDirectory);
-                var restored = ReadMembers(restoredDirectory);
-                bool direct = relocation!=null &&
-                    AdmitRetiredMembers(ids,CatalogueMembers(key),original.Length,restored.Length);
+                var original = ReadCompleted(originalDirectory);
+                var restored = ReadCompleted(restoredDirectory);
+                var (direct,siblings) = relocation==null ? (false,0) :
+                    AdmitRetiredRecordings(ids,CatalogueMembers(key),original.Length,restored.Length);
                 if (original.Length != restored.Length)
                 {
                     if (!ids.All(UsesInheritedCapture))
@@ -226,6 +339,13 @@ namespace Crossing
                     string path = Path.GetFullPath(Path.Combine("Tests","Fixtures","Situations",id));
                     var (cut,saved) = ReadCapturedCut(id,Path.Combine(originalCuts,id),path);
                     var (oldRow,newRow) = ClaimMember(id,cut,original,restored,usedOld,usedNew);
+                    if (siblings != 0)
+                    {
+                        int matched = VerifySiblings(id,original,restored,usedOld,usedNew);
+                        if (matched != siblings)
+                            throw new InvalidDataException($"Expected {siblings} sibling histories beside {id}, matched {matched}.");
+                        Console.WriteLine($"CAPTURE_SIBLINGS {key}/{id} matched={matched}");
+                    }
                     int extra = CompareCapturedHistory(id,cut,saved,oldRow,newRow);
                     string Records(string path) => Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(path))!)!;
                     VerifyPreparationAssertions(id,Records(originalDirectory),Records(restoredDirectory),relocation:relocation);

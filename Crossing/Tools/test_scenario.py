@@ -983,6 +983,63 @@ class Batches(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Changed retained ordinary"):
                 scenario.qualification_worker(item)
 
+    def test_only_a_retired_multiworld_singleton_receives_original_openings(self):
+        setting="CROSSING_ORIGINAL_OPENINGS"
+        relocation=self.root/"relocation-map.json";relocation.write_text("{}")
+        for name,recipes,count,mapping,expected in (
+                ("siblings",("alpha",),2,relocation,True),("single",("alpha",),1,relocation,False),
+                ("aggregate",("alpha","beta"),2,relocation,False),("initial",("alpha",),2,None,False)):
+            with self.subTest(name=name):
+                root=self.root/name;root.mkdir()
+                folder=root/"restored";old=root/"old";index=root/"qualification-state.json"
+                scenario.atomic(index,dict(format=1,identity="exact",cases={"M.A":{}}))
+                def histories(target):
+                    complete=target/"records/simulator/completed";complete.mkdir(parents=True)
+                    for number in range(count):(complete/f"{number}.rcm").write_bytes(b"history %d"%number)
+                histories(old)
+                result=f"RECORDED A {count} verified, 0 staged\nFAMILY M.A passed elapsed_us=10\n"
+                (old/"output.log").write_text(result+"CAPTURED M.A branches=1 commands=1\n")
+                job=dict(key="M.A",suite="M",ticket="F"*64);seen=[]
+                def invoke(assembly,args,native,**kwargs):
+                    seen.append((args[:2],kwargs["env"].get(setting)))
+                    if args[0]=="suite":
+                        histories(folder)
+                        kwargs["stdout"].write((result+"STAGE verified M.A "+job["ticket"]+"\n").encode())
+                    return 0
+                item=(self.root/"Checks.dll",self.root,"M.A",job,{}, {},recipes,root/"cuts",old,False,folder,mapping,index,"exact")
+                with (patch.object(scenario,"case_process",side_effect=lambda *a,**kw:nullcontext((self.root,{}))),
+                      patch.object(scenario.isolation,"slot",return_value=nullcontext({"result":0})),
+                      patch.object(scenario.isolation,"owned",return_value="native"),patch.object(scenario,"invoke",invoke)):
+                    row=scenario.qualification_worker(item)
+                self.assertEqual((row["ordinary"],row["proof"]),(0,0),row["reason"])
+                self.assertEqual(seen,[(["suite","M"],str(old/"records/simulator/completed") if expected else None),
+                    (["fixture","compare-retired" if mapping else "compare-captured"],None)])
+        with patch.dict(os.environ,{setting:"/user/supplied"}):
+            self.assertNotIn(setting,scenario.case_environment())
+
+        # The ordinary C# control loads original openings itself. Its worker
+        # needs the catalogue and its own member, never a neighbour's.
+        from workspace import SITUATION_FILES
+        situations=scenario.PROJECT/"Tests/Fixtures/Situations"
+        catalogue=situations/"catalogue.json"
+        names,_=coverage_registry.selectors([entry("SCENARIOS"),entry("SHARED_ROUTE")])
+        def inputs(key,whole=False):
+            suite=key.partition(".")[0]
+            return set(scenario.runtime_files(["suite",suite],names,False,None if whole else dict(key=key,suite=suite)))
+        control="SCENARIOS.ScenarioHarnessChecks.PreparationFramework"
+        expected={catalogue,*(situations/"framework-preparation-control"/leaf for leaf in SITUATION_FILES)}
+        selected=inputs(control)
+        self.assertEqual(selected,expected)
+        self.assertLessEqual(expected,inputs(control,whole=True))
+        for other in ("SCENARIOS.ScenarioRecentChecks.Progress","SHARED_ROUTE.BerthOrders"):
+            self.assertTrue(expected.isdisjoint(inputs(other)),other)
+        self.assertNotIn(catalogue,inputs("SHARED_ROUTE.BerthOrders",whole=True))
+        with scenario.case_process(self.root/"records",{p:scenario.digest(p) for p in selected}) as (checkout,_):
+            self.assertEqual({p.relative_to(checkout) for p in checkout.rglob("*") if p.is_file()},
+                {p.relative_to(scenario.PROJECT) for p in expected})
+            self.assertEqual(json.loads((checkout/catalogue.relative_to(scenario.PROJECT)).read_bytes())["cases"][control],
+                ["framework-preparation-control"])
+
     def test_captured_result_reuses_exact_original_recordings_once(self):
         first, restored = self.root / "original", self.root / "restored"
         for folder in (first, restored):

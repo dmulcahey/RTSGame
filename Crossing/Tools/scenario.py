@@ -33,6 +33,7 @@ HOST = PROJECT / "Builds/Host/CrossingServer"
 FIELD_RULES = Path("Assets/StreamingAssets/field-rules.json")
 SCENARIO_SOURCE_INDEX = "Tools/checkout_inventory.json"
 SCENARIO_SOURCES = Path("Tests/Fixtures/Scenarios")
+ORIGINAL_OPENING_CONTROL = "SCENARIOS.ScenarioHarnessChecks.PreparationFramework"
 STAGE_DEFAULTS = ["--stage-defaults"]
 STAGE_REUSE = [*STAGE_DEFAULTS, "--reuse-openings"]
 sys.path.insert(0, str(PROJECT / "Diagnostics"))
@@ -2355,8 +2356,13 @@ def qualification_worker(item):
             if status is None:
                 args=["suite",job["suite"]]
                 try:
+                    execution=env
+                    if relocation and len(recipes)==1 and len(case_histories(original)[0])>1:
+                        # Unconverted siblings reuse the private draws in these
+                        # sealed recordings. The comparator never receives this.
+                        execution=dict(env,CROSSING_ORIGINAL_OPENINGS=str(original/"records/simulator/completed"))
                     with log.open("xb") as stream:
-                        status=invoke(assembly,args,False,project=project,fragment=job,env=env,stdout=stream,stderr=subprocess.STDOUT)
+                        status=invoke(assembly,args,False,project=project,fragment=job,env=execution,stdout=stream,stderr=subprocess.STDOUT)
                     family_log(log,job,status,digest(log))
                     if status:
                         with log.open(errors="replace") as stream:
@@ -2723,6 +2729,10 @@ def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None, s
         files = tuple(situation_files(situation_bindings(args, catalogue, fragment)))
         verify_scout_geology(files, sources)
         yield from files
+        # This ordinary control resolves its own member as a qualifying run does.
+        if situation_bindings(args, {ORIGINAL_OPENING_CONTROL: ()}, fragment):
+            from workspace import SITUATION_CATALOGUE
+            yield PROJECT / Path(SITUATION_CATALOGUE).relative_to("Crossing")
     # Leave the private bundle's suite resolution to the original verifier.
     if (suite in names and names[suite]["recording"] in ("ManagedDrill", "NativeDrill")
             or bundle and (PROJECT / FIELD_RULES).exists()):

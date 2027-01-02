@@ -294,16 +294,74 @@ IOperation? SoleCall(IMethodSymbol method)
     if(declared.ExpressionBody!=null)return Typed(declared.ExpressionBody.Expression);
     return declared.Body is { Statements.Count:1 } body && body.Statements[0] is ExpressionStatementSyntax only?Typed(only.Expression):null;
 }
-IEnumerable<object> FamilyRegistrations()
+IMethodSymbol runner=checksType.GetMembers("RunFamilies").OfType<IMethodSymbol>().Single();
+IEnumerable<(string Suite,IObjectCreationOperation Entry)> SuiteEntries()
 {
-    var runner=checksType.GetMembers("RunFamilies").OfType<IMethodSymbol>().Single();
-    var wrapper=checksType.GetMembers("FromProbe").OfType<IMethodSymbol>().Single();
     var table=checksType.GetMembers("Suites").OfType<IFieldSymbol>().Single(f=>f.IsStatic && f.IsReadOnly).DeclaringSyntaxReferences.Single().GetSyntax();
     if(table is not VariableDeclaratorSyntax { Initializer.Value:InitializerExpressionSyntax suites })yield break;
     foreach(var expression in suites.Expressions)
+        if(Unconverted(Typed(expression)) is IObjectCreationOperation entry && Same(entry.Type,entryType) &&
+           Literal(Argument(entry.Arguments,"Key")) is { } suite)yield return (suite,entry);
+}
+// A nonconstant or escaping dispatch could also select this suite.
+int Dispatches(string suite) => References(runner).Count(n=>Whole(n).Parent is not InvocationExpressionSyntax call || Typed(call) is not IInvocationOperation run ||
+    Literal(Argument(run.Arguments,"suite")) is not { } other || other==suite);
+// The one expression a parameterless lambda runs. A void lambda can also hold
+// the compiler's own empty return.
+IOperation? SoleResult(IOperation? value)
+{
+    if(Unconverted(value) is not IDelegateCreationOperation { Target:IAnonymousFunctionOperation lambda } || lambda.Symbol.Parameters.Length!=0)return null;
+    var body=lambda.Body.Operations.Where(o=>o is not IReturnOperation { ReturnedValue:null,IsImplicit:true }).ToArray();
+    return body.Length!=1?null:Unconverted(body[0] is IReturnOperation returned?returned.ReturnedValue:(body[0] as IExpressionStatementOperation)?.Operation);
+}
+// Direct tests: a suite that only runs its own families and takes them from
+// ProbeFamilies over one static array of method groups. ProbeFamilies names an
+// undivided probe Type.Method and runs that delegate unchanged, and it compares
+// or looks up every probe it divides. ValidateFamilies only checks membership.
+// Both were reviewed like the methods above: review them again if either changes.
+IEnumerable<object> ProbeRegistrations()
+{
+    var expander=checksType.GetMembers("ProbeFamilies").OfType<IMethodSymbol>().Single();
+    var validator=checksType.GetMembers("ValidateFamilies").OfType<IMethodSymbol>().Single();
+    var enumerable=compilation.GetTypeByMetadataName("System.Linq.Enumerable");
+    foreach(var (suite,entry) in SuiteEntries())
     {
-        if(Unconverted(Typed(expression)) is not IObjectCreationOperation entry || !Same(entry.Type,entryType) ||
-           Literal(Argument(entry.Arguments,"Key")) is not { } suite || Delegated(Argument(entry.Arguments,"Test")) is not { } owner ||
+        if(SoleResult(Argument(entry.Arguments,"Test")) is not IInvocationOperation dispatch || !Same(dispatch.TargetMethod,runner) ||
+           Literal(Argument(dispatch.Arguments,"suite"))!=suite)continue;
+        // Appended families never change the probes before them.
+        var families=SoleResult(Argument(entry.Arguments,"Families"));
+        while(families is IInvocationOperation { TargetMethod.Name:"Concat" } joined && Same(joined.TargetMethod.ContainingType,enumerable))
+            families=Unconverted(Argument(joined.Arguments,"first"));
+        if(families is not IInvocationOperation expanded || !Same(expanded.TargetMethod,expander) ||
+           Unconverted(Argument(expanded.Arguments,"probes")) is not IInvocationOperation { Instance:null,Arguments.Length:0 } listing ||
+           Unconverted(SoleCall(listing.TargetMethod)) is not IArrayCreationOperation { Initializer:{ } probes })continue;
+        var list=listing.TargetMethod;
+        // Any computed, captured or instance delegate leaves the whole list out.
+        if(probes.ElementValues.Any(value=>Delegated(value)==null))continue;
+        string ListUse(IdentifierNameSyntax name)
+        {
+            if(Whole(name).Parent is not InvocationExpressionSyntax call || call.Expression!=Whole(name))return "escape";
+            if(call.SyntaxTree==listing.Syntax.SyntaxTree && call.Span==listing.Syntax.Span)return "registration";
+            return Consumer(Typed(call)) is ISwitchExpressionArmOperation { Guard:null,Pattern:IConstantPatternOperation pattern,
+                       Parent:ISwitchExpressionOperation { Value:IParameterReferenceOperation { Parameter:{ Name:"suite" } parameter } } } &&
+                   Same(parameter.ContainingSymbol,validator) && Literal(pattern.Value)==suite?"validation":"escape";
+        }
+        var listUses=References(list).Select(ListUse).ToArray();
+        int dispatches=Dispatches(suite);
+        foreach(var value in probes.ElementValues)
+        {
+            var test=Delegated(value)!;
+            yield return new{suite,list=SymbolId(list),name=test.ContainingType.Name+"."+test.Name,method=SymbolId(test),line=Line(value.Syntax),
+                dispatches,listUses,references=Mentions(test)};
+        }
+    }
+}
+IEnumerable<object> FamilyRegistrations()
+{
+    var wrapper=checksType.GetMembers("FromProbe").OfType<IMethodSymbol>().Single();
+    foreach(var (suite,entry) in SuiteEntries())
+    {
+        if(Delegated(Argument(entry.Arguments,"Test")) is not { } owner ||
            Unconverted(Argument(entry.Arguments,"Families")) is not IDelegateCreationOperation { Target:IAnonymousFunctionOperation lambda } ||
            lambda.Body.Operations.Length!=1 || lambda.Body.Operations[0] is not IReturnOperation returned ||
            Unconverted(returned.ReturnedValue) is not IInvocationOperation wrapped || !Same(wrapped.TargetMethod,wrapper) ||
@@ -322,10 +380,7 @@ IEnumerable<object> FamilyRegistrations()
             if(Delegated(Argument(family.Arguments,"Test")) is not { } test ||
                family.Arguments.Any(a=>a.ArgumentKind!=ArgumentKind.DefaultValue && a.Parameter?.Name is not ("Name" or "Test")))continue;
             yield return new{suite,owner=SymbolId(owner),list=SymbolId(list),name=Literal(Argument(family.Arguments,"Name")),method=SymbolId(test),line=Line(family.Syntax),
-                // A nonconstant or escaping dispatch could also select this suite.
-                dispatches=References(runner).Count(n=>Whole(n).Parent is not InvocationExpressionSyntax call || Typed(call) is not IInvocationOperation run ||
-                    Literal(Argument(run.Arguments,"suite")) is not { } other || other==suite),
-                ownerReferences=References(owner).Count(),listReferences=References(list).Count(),
+                dispatches=Dispatches(suite),ownerReferences=References(owner).Count(),listReferences=References(list).Count(),
                 references=Mentions(test)};
         }
     }
@@ -752,7 +807,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
         }
     }
 }
-Console.WriteLine(JsonSerializer.Serialize(new{schema=1,parsedSources=trees.Length,compilerErrors=0,candidates=all,helpers=semanticHelpers,methods=methodInventory,markers,loopDomains,graphNodes=graphNodes.Values,graphEdges,familyRegistrations=FamilyRegistrations().ToArray(),phaseMarkers,earlyFrontiers},new JsonSerializerOptions{WriteIndented=true}));
+Console.WriteLine(JsonSerializer.Serialize(new{schema=1,parsedSources=trees.Length,compilerErrors=0,candidates=all,helpers=semanticHelpers,methods=methodInventory,markers,loopDomains,graphNodes=graphNodes.Values,graphEdges,familyRegistrations=FamilyRegistrations().ToArray(),probeRegistrations=ProbeRegistrations().ToArray(),phaseMarkers,earlyFrontiers},new JsonSerializerOptions{WriteIndented=true}));
 
 
 // The entire analysis uses one compilation and one syntax index per tree.

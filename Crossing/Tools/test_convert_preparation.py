@@ -837,6 +837,103 @@ class CompilerPartitionCases(unittest.TestCase):
         self.assertEqual(edges.passes, 2)
         self.assertEqual([edge["from"] for edge in graph.incoming["leaf"]], ["n500"])
 
+    def test_direct_case_binds_its_sole_typed_registration(self):
+        from scenario import grouped_probes as partition
+        project = Path(convert_preparation.__file__).resolve().parent.parent
+        real = json.loads((project/"Tools/checkout_inventory.json").read_text())
+        leaf, root = "DuelChecks.FieldReports", "case:public/RIDGE_ROLES/DuelChecks.FieldReports"
+        key, path, suites = "RIDGE_ROLES." + leaf, "Crossing/Tests/FieldReports.cs", "Crossing/Tests/Checks.cs"
+        nodes = [{"id":name, "name":name, "declaringType":owner, "path":file, "line":line} for name, owner, file, line in (
+            ("FieldReports", "Crossing.DuelChecks", path, 12), ("Neighbour", "Crossing.DuelChecks", path, 90),
+            ("RoleProbes", "Checks", suites, 114), ("OtherProbes", "Checks", suites, 140))]
+        edge = lambda source="RoleProbes", kind="method-group-reference": {
+            "from":source, "to":"FieldReports", "kind":kind, "line":116}
+        mention = lambda use="escape", line=116, file=suites: {"path":file, "line":line, "use":use}
+        # Discovery's typed row: the suite's own list, read by it and by its membership check.
+        listed = {"suite":"RIDGE_ROLES", "list":"RoleProbes", "name":leaf, "method":"FieldReports", "line":116,
+                  "dispatches":1, "listUses":["registration", "validation"], "references":[mention()]}
+        neighbour = {**listed, "name":"DuelChecks.Neighbour", "method":"Neighbour"}
+
+        def derive(typed=(listed, neighbour), rows=real, nodes=nodes, edges=(edge(),), selector=key,
+                   recipes=("reports",), captured=("reports",), retire=False, **change):
+            row = {**self.candidate("FieldReports", ()), "path":path, "line":12, "callers":[], "references":[mention()], **change}
+            facts = {"schema":1, "compilerErrors":0, "candidates":[row], "graphNodes":nodes, "graphEdges":list(edges)}
+            if typed is not None:
+                facts["probeRegistrations"] = list(typed)
+            plan, = convert_preparation.compiler_plans(facts, rows, [{
+                "method":leaf, "boundary":"After the opening", "retire":retire,
+                "variants":[{"selector":selector, "recipe":r, "args":[]} for r in recipes]}],
+                partition, lambda keys: {k: captured for k in keys})
+            return plan
+
+        plan = derive()
+        variant, = plan["variants"]
+        self.assertEqual((variant["originalRoot"], variant["originalPredicate"], variant["cases"]), (root, leaf, [key]))
+        self.assertIs(plan["completeVariants"], True)
+        self.assertTrue(derive(retire=True)["retireGenericTimeline"])
+        for captured in ((), ("other",), ("reports", "other")):
+            with self.subTest(captured=captured), self.assertRaisesRegex(ValueError, "captured recipe"):
+                derive(retire=True, captured=captured)
+        # A suite without a membership check needs no second read of its list.
+        self.assertEqual(derive([{**listed, "listUses":["registration"]}])["variants"], plan["variants"])
+
+        typed = lambda **change: dict(typed=[{**listed, **change}, neighbour])
+        both = lambda *uses: dict(references=list(uses), typed=[{**listed, "references":list(uses)}, neighbour])
+        routes, due = real["managedRoutes"], real["reviewedGameplayDue"]
+        routed = lambda rows: dict(rows={**real, "managedRoutes":rows})
+        edited = lambda index, value: routed([[*r[:index], value, *r[index + 1:]] if r[0] == root else r for r in routes])
+        reviewed = lambda row: dict(rows={**real, "reviewedGameplayDue":{**due, "childSelectors":[*due["childSelectors"], row]}})
+        children = lambda **change: dict(rows={**real, "managedProbeChildren":{**real["managedProbeChildren"], **change}})
+        case, registration, another = "undivided direct case", "typed direct registration", "another possible dispatch"
+        for label, message, change in (
+                ("alias route", case, routed([*routes, ["case:public/ALIAS/" + leaf, "ALIAS", leaf, path, "ordinary", root]])),
+                ("unreferenced alias route", case, routed([*routes, ["case:public/ALIAS/" + leaf, "ALIAS", leaf, path, "ordinary", None]])),
+                ("repeated route", case, routed([*routes, *(r for r in routes if r[0] == root)])),
+                ("held route", case, edited(4, "official-aggregate-held")),
+                ("other source", case, edited(3, "Crossing/Tests/Other.cs")),
+                ("borrowed root", case, edited(5, "case:public/OTHER/DuelChecks.Else")),
+                ("missing route", "registered compiler case", routed([r for r in routes if r[0] != root])),
+                ("other suite's selector", "registered compiler case", dict(selector="SCENARIOS." + leaf)),
+                ("registered parent too", case, children(**{"DuelChecks.Elsewhere":[leaf]})),
+                ("divided case", case, children(**{leaf:["Part"]})),
+                ("divided selector", case, reviewed([root, "ForeignOrders/seat-0", key + ".0"])),
+                ("reviewed under another name", case, reviewed([root, "ForeignOrders/seat-0", "RIDGE_ROLES.Renamed"])),
+                ("call site", case, dict(callers=self.candidate()["callers"])),
+                ("missing call facts", case, dict(callers=None)),
+                ("moved declaration", case, dict(line=13)),
+                ("overload", case, dict(nodes=[*nodes, {**nodes[0], "id":"other", "line":70}])),
+                ("missing typed facts", registration, dict(typed=None)),
+                ("missing registration", registration, dict(typed=[neighbour])),
+                ("repeated registration", registration, dict(typed=[listed, listed])),
+                ("second suite", registration, dict(typed=[listed, {**listed, "suite":"OTHER"}])),
+                ("other suite", registration, typed(suite="OTHER")),
+                ("other name", registration, typed(name="DuelChecks.Neighbour")),
+                ("swapped delegate", registration, dict(typed=[{**listed, "method":"Neighbour"}, {**neighbour, "method":"FieldReports"}])),
+                ("substituted delegate", registration, typed(method="Neighbour")),
+                ("unknown list", registration, typed(list="Missing")),
+                ("field alias", another, both(mention(), mention("escape", 300))),
+                ("alias on the same line", another, both(mention(), mention())),
+                ("comparison", another, both(mention(), mention("comparison", 42))),
+                ("invoked elsewhere", another, both(mention(), mention("invocation", 300))),
+                ("unresolved mention", another, both(mention(), mention("unresolved", 300))),
+                ("alias only in the candidate", another, dict(references=[mention(), mention("escape", 300)])),
+                ("alias only in the registration", another, typed(references=[mention(), mention("escape", 300)])),
+                ("other line", another, both(mention(line=117))),
+                ("other file", another, both(mention(file=path))),
+                ("missing mention facts", another, dict(references=None)),
+                ("second method reads it", another, dict(edges=[edge(), edge("OtherProbes")])),
+                ("list never holds it", another, dict(edges=[])),
+                ("another list holds it", another, dict(edges=[edge("OtherProbes")])),
+                ("called by its list", another, dict(edges=[edge(kind="invocation")])),
+                ("suite dispatched elsewhere", another, typed(dispatches=2)),
+                ("suite never dispatched", another, typed(dispatches=0)),
+                ("list read elsewhere", another, typed(listUses=["registration", "validation", "escape"])),
+                ("list registered twice", another, typed(listUses=["registration", "registration"])),
+                ("list only validated", another, typed(listUses=["validation"])),
+                ("repeated recipes", "Repeated selector", dict(recipes=("reports", "second")))):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, message):
+                derive(**change)
+
     def test_reviewed_family_case_binds_its_yielded_method(self):
         owner, root = "DuelChecks.LaneChecks", "case:public/LANES/DuelChecks.LaneChecks"
         path, key = "Crossing/Tests/Cases.cs", "LANES.Contest"

@@ -11,6 +11,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal static string PhysicalRoot(string folder) => PhysicalFolder(new DirectoryInfo(folder));
+
         internal static void PublishedHostChain(string executable)
         {
             var temporary = Directory.CreateTempSubdirectory("crossing-published-chain-");
@@ -624,6 +626,19 @@ namespace Crossing
             Refuse(pair, pair, 1, 1, "history count");
             Refuse(pair, pair, 6, 5, "history count");
             Refuse(pair, pair, 5, 6, "history count");
+
+            // A singleton's equal extra histories are returned as owed proof.
+            // Unequal counts, partial membership and aggregates gain nothing.
+            Require(Scenario.Situation.AdmitRetiredRecordings(single, single, 1, 1) == (true, 0) &&
+                Scenario.Situation.AdmitRetiredRecordings(single, single, 6, 6) == (true, 5) &&
+                Scenario.Situation.AdmitRetiredRecordings(pair, pair, 6, 6) == (true, 0),
+                "Retired recordings lost their owed sibling proof.");
+            foreach (var (ids, registered, before, after, reason) in new[] {
+                (single, single, 6, 5, "history count"), (single, single, 5, 6, "history count"),
+                (single, single, 0, 0, "history count"), (pair, pair, 6, 5, "history count"),
+                (single, pair, 6, 6, "Partial or unregistered"),
+                (new[] { "framework-before-admission" }, new[] { "framework-before-admission" }, 6, 6, "Unsupported retired recipe") })
+                Rejected(() => Scenario.Situation.AdmitRetiredRecordings(ids, registered, before, after), reason);
             foreach (string other in new[] { "framework-before-admission", "shared-route-berth-orders" })
                 Refuse(new[] { recipe, other }, new[] { recipe, other }, 2, 2, "Unsupported retired recipe");
             Refuse(new[] { recipe, "unknown-member" }, new[] { recipe, "unknown-member" }, 2, 2, "Unknown saved situation");
@@ -635,6 +650,8 @@ namespace Crossing
                 (1, 1, 2, 2, "Unsupported retired group"), (2, 1, 6, 6, "Unsupported retired group"),
                 (0, 0, 1, 1, "Unsupported retired group") })
                 Rejected(() => Scenario.Situation.AdmitRetiredHistories(direct, inherited, before, after), reason);
+            // This case owns the saved member used by the sibling controls.
+            WithPrivateEnvironment(OriginalSiblingDraws);
             var (d,values)=Scenario.Situation.LoadTimeline<PreparationFrameworkOutputs>(recipe);
             using var assertions=Scenario.Situation.PreparationAssertions(recipe);
             var recording=d.Recording ?? throw new InvalidDataException("Missing framework control recorder.");
@@ -747,6 +764,209 @@ namespace Crossing
             Refuse(original,new[]{restored[2],Copy(first.Full),restored[1]});
             Refuse(original,restored,claimedOld:usedOld);
             Refuse(original,restored,claimedNew:usedNew);
+
+            // After one claim, account for every other history by content.
+            int Siblings(RecordedMatch[] before,RecordedMatch[] after)
+            {
+                var claimedOld=new HashSet<RecordedMatch>();
+                var claimedNew=new HashSet<RecordedMatch>();
+                Scenario.Situation.ClaimMember("first",first.Cut,before,after,claimedOld,claimedNew);
+                return Scenario.Situation.VerifySiblings("first",before,after,claimedOld,claimedNew);
+            }
+            void RefuseSiblings(RecordedMatch[] before,RecordedMatch[] after,string reason)
+            {
+                try { Siblings(before,after); }
+                catch (InvalidDataException error) when (error.Message.Contains(reason,StringComparison.Ordinal)) { return; }
+                throw new InvalidOperationException($"Admitted unproved sibling histories: {reason}.");
+            }
+            Require(Siblings(original,restored)==2 && Siblings(new[]{first.Full},new[]{Copy(first.Full)})==0,
+                "Equal sibling histories were not matched.");
+            var twice=new[]{first.Full,sibling,Copy(sibling),second.Full};
+            Require(Siblings(twice,new[]{Copy(second.Full),Copy(sibling),Copy(first.Full),Copy(sibling)})==3,
+                "Equal repeated siblings were not matched.");
+
+            const string unmatched="Unmatched sibling histories";
+            var changed=Play(Side.FarShore,Side.Custodians,1).Full;
+            // Each new game draws its own private deposits, even on one survey.
+            var redrawn=Play(Side.FarShore,Side.Custodians,0).Full;
+            foreach (var after in new[] {
+                new[]{Copy(first.Full),Copy(sibling)}, // Missing.
+                new[]{Copy(first.Full),Copy(sibling),Copy(changed)}, // Different operations.
+                new[]{Copy(first.Full),Copy(sibling),Copy(redrawn)}, // Same operations, different draw.
+                new[]{Copy(first.Full),Copy(sibling),Copy(second.Cut)}, // Shortened.
+                new[]{Copy(first.Full),Copy(sibling),Copy(sibling)}, // Duplicated in place of another.
+                new[]{Copy(first.Full),Copy(sibling),Copy(second.Full),Copy(second.Full)} }) // Extra.
+            {
+                RefuseSiblings(original,after,unmatched);
+                RefuseSiblings(after,original,unmatched);
+            }
+            // The same identities and total can still hide a changed multiplicity.
+            RefuseSiblings(twice,new[]{Copy(first.Full),Copy(sibling),Copy(second.Full),Copy(second.Full)},unmatched);
+            // A second witness of the cut is ambiguous even when both runs agree.
+            var ambiguous=new[]{first.Full,Copy(first.Full),sibling};
+            RefuseSiblings(ambiguous,ambiguous.Select(Copy).ToArray(),"ambiguous");
+
+            // Equal content is not enough. The shared sibling must also replay.
+            var marks=second.Full.Marks.ToArray();
+            var end=marks[^1];
+            marks[^1]=new MatchMark(end.Tick,end.Applied,new byte[RecordedMatch.HashLength],null);
+            var broken=new RecordedMatch(second.Full.Inputs,marks,second.Full.SnapshotEvery,second.Full.FingerprintEvery,
+                second.Full.Seed,second.Full.StagedAtStart,second.Full.Scale);
+            RefuseSiblings(new[]{first.Full,broken},new[]{Copy(first.Full),broken},"Replay diverged");
+        }
+
+        // FieldReports opens its second world on public survey 68231. Its
+        // private deposits must come from that exact original recording.
+        // Each game opens through Scenario.Open inside its own case scope.
+        private static void OriginalSiblingDraws(string root)
+        {
+            const string recipe="framework-preparation-control";
+            static int Field(string key) => Enumerable.Range(0,RidgeConfig.Count)
+                .Single(i => RidgeConfig.Setting(i).Key==key);
+            int[] values=RidgeConfig.Standard.ToArray();
+            values[Field("worksEnabled")]=0;
+            values[Field("fog")]=0;
+            Require(RidgeConfig.TryCreate(values,out var rules),"Invalid sibling control rules");
+            static RidgeMap Survey()=>RidgeMap.Generate(68231,false);
+            Duel Battle(RidgeMap? ground)=>Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,rules,false,ground);
+            static RecordedMatch Play(Duel game,int steps=1)
+            {
+                Ready(game);
+                Scenario.Advance(game,steps);
+                return game.Recording!.Capture();
+            }
+            void Case(Scenario.Situation.OriginalOpenings? originals,Action body)=>
+                Scenario.Run("original opening control",body,"Tools/scenario.sh suite SCENARIOS",root,silent:true,originals:originals);
+            // A private draw searches its public survey and caches the seat
+            // layer there. Nothing else in an opening touches that object, so
+            // a discarded extra draw stays visible without a product counter.
+            static bool Drew(RidgeMap survey)
+            {
+                var layer=typeof(RidgeMap).GetField("disclosure",
+                    System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic) ??
+                    throw new InvalidOperationException("Missing the private draw witness.");
+                return layer.GetValue(survey)!=null;
+            }
+
+            RecordedMatch sibling=null!,another=null!;
+            Case(null,()=>
+            {
+                var survey=Survey();
+                Require(!Drew(survey),"A new survey already had a private draw");
+                sibling=Play(Battle(survey));
+                Require(Drew(survey),"The witness missed an ordinary private draw");
+                another=Play(Battle(Survey()));
+            });
+            var cutBytes=Read(Path.Combine("Tests","Fixtures","Situations",recipe,"original.rcm"));
+            var cut=RecordedMatch.Read(cutBytes);
+            var original=new[]{cut,sibling};
+            Scenario.Situation.OriginalOpenings Openings(params RecordedMatch[] histories)=>new(recipe,cut,histories);
+            int Siblings(RecordedMatch restored)
+            {
+                var after=new[]{restored,RecordedMatch.Read(cutBytes)};
+                var usedOld=new HashSet<RecordedMatch>();
+                var usedNew=new HashSet<RecordedMatch>();
+                Scenario.Situation.ClaimMember(recipe,cut,original,after,usedOld,usedNew);
+                return Scenario.Situation.VerifySiblings(recipe,original,after,usedOld,usedNew);
+            }
+            static void Refuse(Action action,string reason)
+            {
+                try { action(); }
+                catch (InvalidDataException error) when (error.Message.Contains(reason,StringComparison.Ordinal)) { return; }
+                throw new InvalidOperationException($"Accepted a substituted original world: {reason}.");
+            }
+
+            const string unavailable="Missing, ambiguous or reused original opening", unmatched="Unmatched sibling histories",
+                unsupported="Unsupported original opening";
+
+            // Load through the worker's actual setting. Two cases in this one
+            // process each receive the complete original evidence.
+            string folder=DirectoryFor(Path.Combine(DuelChecks.PhysicalRoot(root),"original-openings"));
+            Save(Path.Combine(folder,"member.rcm"),cutBytes);
+            Save(Path.Combine(folder,"sibling.rcm"),sibling.Encode());
+            const string setting=Scenario.Situation.OriginalOpeningDirectory;
+            string? priorOriginals=Environment.GetEnvironmentVariable(setting);
+            string? priorCase=Environment.GetEnvironmentVariable(Scenario.CaseRecordingDirectory);
+            Scenario.Situation.OriginalOpenings? exhausted=null;
+            try
+            {
+                Environment.SetEnvironmentVariable(setting,folder);
+                Environment.SetEnvironmentVariable(Scenario.CaseRecordingDirectory,Home);
+                for (int lifetime=0;lifetime<2;++lifetime)
+                {
+                    var loaded=Scenario.Situation.LoadOriginals("SCENARIOS","ScenarioHarnessChecks.PreparationFramework") ??
+                        throw new InvalidOperationException("The qualifying case received no original openings.");
+                    Case(loaded,()=>
+                    {
+                        // Explicit private terrain neither changes nor uses a recording.
+                        var pinned=Survey().WithPrivateDeposits();
+                        Require(Battle(pinned).CheckpointTerrain.SameDeposits(pinned.ForDeployment()),
+                            "An original opening replaced explicit private terrain");
+                        var survey=Survey();
+                        var game=Battle(survey);
+                        Require(!Drew(survey),"The original opening also drew a discarded world");
+                        Require(Siblings(Play(game))==1,"The original private draw did not reproduce its sibling.");
+                        var reused=Survey();
+                        Refuse(()=>Battle(reused),unavailable);
+                        Require(!Drew(reused),"A reused opening drew another world");
+                        // The superseded order drew a world first. The witness must see it.
+                        _=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,false,reused);
+                        Require(Drew(reused),"The witness missed a discarded world");
+                    });
+                    exhausted=loaded;
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(setting,priorOriginals);
+                Environment.SetEnvironmentVariable(Scenario.CaseRecordingDirectory,priorCase);
+            }
+            // Only carrying the used object itself into another case fails.
+            Case(exhausted,()=>Refuse(()=>Battle(Survey()),unavailable));
+            // The next ordinary case inherits nothing and draws normally.
+            Case(null,()=>
+            {
+                var survey=Survey();
+                var game=Battle(survey);
+                Require(Drew(survey),"An ordinary case inherited an original opening");
+                Refuse(()=>Siblings(Play(game)),unmatched);
+            });
+            // A correct draw never excuses different execution.
+            Case(Openings(original),()=>
+            {
+                var game=Battle(Survey());
+                Refuse(()=>Siblings(Play(game,steps:2)),unmatched);
+            });
+
+            // Refuse every changed or implicit input before drawing a world.
+            void RefuseOpen(RecordedMatch[] histories,RidgeMap? survey,string reason,Func<RidgeMap?,Duel>? open=null)=>
+                Case(Openings(histories),()=>
+                {
+                    Refuse(()=>(open ?? Battle)(survey),reason);
+                    Require(survey==null || !Drew(survey),"A refused opening still drew a world");
+                });
+            RefuseOpen(original,RidgeMap.Generate(615,true),unavailable);
+            // The same seed can name another survey.
+            RefuseOpen(original,RidgeMap.Generate(68231,true),unavailable);
+            RefuseOpen(original,Survey(),unavailable,ground=>
+                Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,false,ground));
+            RefuseOpen(original,Survey(),unavailable,ground=>
+                Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,false,ground));
+            RefuseOpen(original,Survey(),unavailable,ground=>
+                Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,rules,true,ground));
+            RefuseOpen(original,null,unsupported);
+            RefuseOpen(original,Survey(),unsupported,ground=>
+                Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:ground));
+            RefuseOpen(new[]{cut},Survey(),unavailable);
+            RefuseOpen(new[]{cut,sibling,another},Survey(),unavailable);
+
+            // Equal public inputs can still hide a different initial state.
+            Require(Duel.GuardProjectileSpeed.Min!=Duel.GuardProjectileSpeed.Initial,"Missing alternate opening state");
+            using (var recording=Scenario.Record(new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,false,Survey(),
+                guardProjectileSpeed:Duel.GuardProjectileSpeed.Min)))
+                RefuseOpen(new[]{cut,recording.Capture()},Survey(),"Changed original opening");
+            Refuse(()=>Openings(sibling),"original member");
+            Refuse(()=>Openings(cut,RecordedMatch.Read(cutBytes),sibling),"original member");
         }
 
         internal static void ArchiveControls()

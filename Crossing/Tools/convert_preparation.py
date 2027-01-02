@@ -319,12 +319,14 @@ def aggregate_root(inventory, selector, grouped):
     return roots[0]
 
 
-def owning_cases(inventory, selector, grouped, aggregate=False, family=False):
+def owning_cases(inventory, selector, grouped, aggregate=False, family=False, direct=False):
     """Bind the original predicate and every admitted case that runs its body.
 
-    A proved family case is its reviewed row, run only by its own root."""
-    leaf = selector.partition(".")[2]
+    A proved family case is its reviewed row, run only by its own root. A
+    proved direct case is its own whole root, like an undivided aggregate."""
+    provider, _, leaf = selector.partition(".")
     reviewed = ([(aggregate_root(inventory, selector, grouped), leaf)] if aggregate else
+                [(f"case:public/{provider}/{leaf}", leaf)] if direct else
                 [(root, name) for root, name, key in inventory["reviewedGameplayDue"]["childSelectors"]
                  if key == selector])
     if len(reviewed) != 1:
@@ -405,6 +407,45 @@ def registered_case(row, selector, inventory, graph):
     yielded = {"path": graph.nodes[references[0]["from"]]["path"], "line": references[0]["line"], "use": "yield"}
     if row.get("references") != [yielded]:
         raise ValueError(f"Registered case has another possible dispatch: {selector}")
+    return True
+
+
+def direct_case(row, selector, inventory, facts, graph):
+    """Whether this parameterless method is itself one directly routed test.
+
+    Its route names no parent and it has no reviewed selector. The compiler's
+    typed registration must bind the suite, the case name and the exact
+    delegate, whose place in that suite's probe list is its only mention
+    anywhere. Returns False when the selector has no such route."""
+    provider, _, leaf = selector.partition(".")
+    reviewed, root = inventory["reviewedGameplayDue"]["childSelectors"], f"case:public/{provider}/{leaf}"
+    if (row["parameters"] or leaf != row["declaringType"].rpartition(".")[2] + "." + row["method"] or
+            any(key == selector for _, _, key in reviewed) or
+            not any(r[1:3] == [provider, leaf] for r in inventory["managedRoutes"])):
+        return False
+    routes = [r for r in inventory["managedRoutes"] if r[0] == root or r[2] == leaf or r[5] == root]
+    grouped = inventory["managedProbeChildren"]
+    leaves = graph.named.get("Crossing." + leaf, [])
+    if (routes not in ([[root, provider, leaf, row["path"], "ordinary", reference]] for reference in (None, root)) or
+            leaf in grouped or any(leaf in children for children in grouped.values()) or
+            any(r == root or key.startswith(selector + ".") for r, _, key in reviewed) or
+            len(leaves) != 1 or (leaves[0]["path"], leaves[0]["line"]) != (row["path"], row.get("line")) or
+            row.get("callers") != []):
+        raise ValueError(f"Expected one undivided direct case: {selector}")
+    # Matched by name or by delegate, so neither a second name nor a second suite is missed.
+    registered = [r for r in facts.get("probeRegistrations", ())
+                  if (r["suite"], r["name"]) == (provider, leaf) or r["method"] == leaves[0]["id"]]
+    if (len(registered) != 1 or registered[0]["list"] not in graph.nodes or
+            (registered[0]["suite"], registered[0]["name"], registered[0]["method"]) != (provider, leaf, leaves[0]["id"])):
+        raise ValueError(f"Expected one typed direct registration: {selector}")
+    case, = registered
+    # Alone, this mention is an escape. Only its place in the proved list resolves it.
+    listed = [{"path": graph.nodes[case["list"]]["path"], "line": case["line"], "use": "escape"}]
+    edges = [(edge["from"], edge["kind"]) for edge in graph.incoming.get(leaves[0]["id"], ())]
+    if (row.get("references") != listed or case["references"] != listed or
+            edges != [(case["list"], "method-group-reference")] or case["dispatches"] != 1 or
+            sorted(case["listUses"]) not in (["registration"], ["registration", "validation"])):
+        raise ValueError(f"Direct case has another possible dispatch: {selector}")
     return True
 
 
@@ -711,11 +752,13 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         anchors, complete = (aggregate_domain(row, request["variants"], facts) if aggregate else
                              variant_domain(row, request["variants"], inventory))
         # A method that is itself the whole undivided case binds as that case.
-        undivided = aggregate or len(selectors) == 1 and registered_case(row, selectors[0], inventory, graph)
-        family = not undivided and len(selectors) == 1 and family_case(row, selectors[0], inventory, facts, graph)
+        single = not aggregate and len(selectors) == 1
+        direct = single and direct_case(row, selectors[0], inventory, facts, graph)
+        undivided = aggregate or single and not direct and registered_case(row, selectors[0], inventory, graph)
+        family = single and not direct and not undivided and family_case(row, selectors[0], inventory, facts, graph)
         variants = []
         for variant in request["variants"]:
-            root, predicate, cases = owning_cases(inventory, variant["selector"], grouped, undivided, family)
+            root, predicate, cases = owning_cases(inventory, variant["selector"], grouped, undivided, family, direct)
             # An aggregate, a proved family case or a partitioned leaf is already bound to this method.
             if not aggregate and not family and not row["parameters"] and predicate != method and partition_segments(
                     row, variant["selector"], inventory) is None:
