@@ -3819,7 +3819,11 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
             raise ValueError(f"Unbound denial continuation histories for {key}")
     if not status and (key == "DRILL.Managed" or key in DRILL_LINK_CASES):
         verify_drill_recordings(part.parent, observations, ((key, key in DRILL_LINK_CASES),))
-    return dict(log=expected, pass_lines=len(assertions), recorded=recorded, **timing), fingerprint(assertions)
+    report = dict(log=expected, pass_lines=len(assertions), recorded=recorded, **timing)
+    claim = claims.get(key)
+    if not status and isinstance(claim, dict) and "children" in claim:
+        report["verifiedChildren"] = claim["children"]
+    return report, fingerprint(assertions)
 
 
 def verify_families(folder, jobs, result):
@@ -3844,6 +3848,7 @@ def verify_families(folder, jobs, result):
     reach = {} if result["args"] == ["suite", "REACH"] and not result["status"] else None
     combined = hashlib.sha256()
     metrics = []
+    verified_children = {}
     for job, row in zip(jobs, receipts, strict=True):
         key, ticket = job["key"], job["ticket"]
         if (not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", key)
@@ -3861,6 +3866,8 @@ def verify_families(folder, jobs, result):
         if "slotWaitExpired" in row and (report["pass_lines"] or report["recorded"] or "caseMetrics" in report):
             raise ValueError("Unexpected execution evidence for check family slot wait expiry")
         metrics.extend(report.get("caseMetrics", ()))
+        if "verifiedChildren" in report:
+            verified_children[key] = report["verifiedChildren"]
         private = job.get("privateHost") is True
         if private and result.get("native") is not True:
             raise ValueError("Missing private-host family activation")
@@ -3890,6 +3897,7 @@ def verify_families(folder, jobs, result):
         raise ValueError("Changed check family order or evidence")
     if not same_timing(result, {"caseMetrics": metrics} if metrics else {}):
         raise ValueError("Changed check family timing evidence")
+    return verified_children
 
 
 def archive_parts(data, row, jobs):

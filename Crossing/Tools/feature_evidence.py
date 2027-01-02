@@ -191,6 +191,25 @@ FIELD_ANGLE_SPANS = {(FOCUS_GAMEPLAY_ROOT, predicate): (predicate,)
 REACH_OWNER = "DuelChecks.ReachChecks"
 REACH_ROOT = f"case:public/REACH/{REACH_OWNER}"
 WORKS_RECOVERY = "REACH.DuelChecks.WorksRecoveryEdges"
+REACH_COMMAND_SERVICE = "REACH.DuelChecks.CommandService"
+REACH_DETACHED_OPENING = "CommandOpening/seat-0/Custodians/detached-control"
+
+
+def reach_opening_arms(seat, faction):
+    commands = ("style0-220-local", "style1-220-local", "style2-220-local", "style1-500-local",
+                "style2-500-paid-work", "style2-500-disabled")
+    commands += (("style0-500-local", "style2-500-unavailable-prime", "style2-500-no-advantage")
+                 if faction == "FarShore" else ("style2-500-unaffordable-paid-work",))
+    return tuple(f"CommandOpening/seat-{seat}/{faction}/{command}" for command in commands)
+
+
+REACH_COUPLED = {
+    **{f"REACH.DuelChecks.CommandOpening{ordinal}{suffix}": reach_opening_arms(seat, faction)
+       for seat, ordinal in enumerate(("First", "Second"))
+       for faction, suffix in (("FarShore", "Shore"), ("Custodians", "Custodians"))},
+    REACH_COMMAND_SERVICE: tuple(f"CommandService/seat-{seat}/{name}" for seat in (0, 1)
+                                 for name in ("FarShore", "Custodians", "commissioned-courier-8-and-2")),
+}
 WORKS_RECOVERY_SPANS = {(REACH_ROOT, predicate): (predicate,)
                         for axis in ("normal", "reversed") for seat in (0, 1) for phase in ("before", "after")
                         for predicate in (f"WorksRecoveryEdges/{axis}/seat-{seat}/{phase}",)}
@@ -441,10 +460,20 @@ DRILL_MANAGED_CHILDREN = {predicate: (title, histories, settings)
                           for predicate, title, histories, settings in drill_managed_children()}
 
 
+GUARD_SCREEN_CASE = "RIDGE_SCENARIOS.DuelChecks.GuardScreen"
+TRAINING_CASE = "RIDGE_SCENARIOS.DuelChecks.TrainingChecks"
+RIDGE_FOCUS_COUPLED = {
+    GUARD_SCREEN_CASE: tuple(f"GuardScreen/{probe}/seat-{seat}" for seat in (0, 1)
+                             for probe in ("screen-hold", "screen-armed-only", "CounterVolley", "DepotRaid")),
+    TRAINING_CASE: tuple(f"TrainingChecks/seat-{seat}" for seat in (0, 1)),
+}
+
+
 def observed_case(selector):
     return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or
+            selector in RIDGE_FOCUS_COUPLED or
             selector in BRIDGE_NAVIGATION or
-            selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or
+            selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or selector in REACH_COUPLED or
             selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
             site_trial_deployment(selector) is not None or
             observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
@@ -456,6 +485,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector in RIDGE_FOCUS_COUPLED:
+        return verify_ridge_focus_coupled(selector, observations, result)
     if selector in DRILL_CASES:
         require(result.get("CaseId") == selector and result.get("Passed") is True,
                 f"Missing or changed executable result for {selector}")
@@ -547,6 +578,8 @@ def verify_observations(selector, observations, result):
         return exchange
     if selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS:
         return verify_reach_sample(selector, observations)
+    if selector in REACH_COUPLED:
+        return verify_reach_command(selector, observations, result)
     if deployment := site_trial_deployment(selector):
         return verify_site_trial_draws(selector, deployment, observations)
     if selector == FRONTIER_PAIR:
@@ -641,6 +674,84 @@ def survey_recording_count(selector, claim):
         "FreeMemory.0": 1, "FreeMemory.1": 1, "FreeSupply": 2, "FreeBankChecks": 12,
         "FreeCampus": 6, "TerrainOccupancy": 0,
     }.get(owner.removeprefix("DuelChecks.SiteTrial.")) if owner.startswith("DuelChecks.SiteTrial.") else None
+
+
+def verify_reach_command(selector, observations, result):
+    require(result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing or changed executable result for {selector}")
+    children = REACH_COUPLED[selector]
+    names = (REACH_DETACHED_OPENING, *children) if selector.endswith("CommandOpeningFirstCustodians") else children
+    opening_draws = None
+    for name, row in zip(names, probe_observations(observations, selector, *names), strict=True):
+        _, actor, mode, *_ = name.split("/")
+        seat = int(actor.removeprefix("seat-"))
+        if selector != REACH_COMMAND_SERVICE:
+            verify_reach_opening(name, seat, mode, row)
+            if name != REACH_DETACHED_OPENING and not row["Closed"]:
+                if opening_draws is None:
+                    opening_draws = row["Draws"]
+                require(row["Draws"] == opening_draws, f"Changed paired opening for {name}")
+        elif mode == "commissioned-courier-8-and-2":
+            verify_reach_service_courier(name, seat, row)
+        else:
+            verify_reach_service_recovery(name, seat, mode, row)
+    return {"children": list(children)}
+
+
+def verify_reach_opening(name, seat, faction, row):
+    arm = name.rsplit("/", 1)[-1]
+    detached = name == REACH_DETACHED_OPENING
+    style, funds = (2, 500) if detached else (int(arm[5]), int(arm.split("-")[1]))
+    disabled = detached or arm.endswith("-disabled")
+    paid = arm == "style2-500-paid-work"
+    moving = paid and faction == "FarShore"
+    closed = arm.endswith("-unavailable-prime")
+    option = ("worksEnabled" if disabled else "worksPrime" if arm.endswith("-no-advantage") else
+              "worksBuildPrice" if arm.endswith("-unaffordable-paid-work") else None)
+    founding = [] if disabled else ["SiteWorks", "Found"] if moving else ["SiteWorks"] if paid else ["Found"]
+    phase = "None" if disabled else "Moving" if moving else "Seating"
+
+    def two_ids(values):
+        return type(values) is list and len(values) == 2 and all(nonnegative_int(value) for value in values)
+
+    verify_probe_facts(row, name, Seat=seat, Faction=faction, Style=style, Funds=funds, Option=option,
+                       Value=int, Closed=closed, Draws=two_ids, Homes=two_ids, Rivals=two_ids, SameInput=True,
+                       SameOrders=True, Phases=list, Builders=two_ids, Quotes=two_ids, BuildPrice=positive_int,
+                       WorksStock=positive_int, FinalPhases=list, Founding=list)
+    value = row["WorksStock"] if option == "worksPrime" else 600 if option == "worksBuildPrice" else 0
+    require(row["Value"] == value and row["Draws"][0] != row["Draws"][1] and (not detached or row["Draws"][0] == 0)
+            and row["Homes"][0] == row["Homes"][1] and row["Rivals"][0] != row["Rivals"][1]
+            and row["Phases"] == [phase, phase] and row["Founding"] == [founding, founding],
+            f"Invalid deployment or founding outcome for {name}")
+    if paid and not moving:
+        require(all(positive_int(builder) for builder in row["Builders"])
+                and row["Quotes"] == [row["BuildPrice"]] * 2,
+                f"Missing paid crew and escrow for {name}")
+    else:
+        require(row["Quotes"] == [0, 0], f"Unexpected funding for {name}")
+    final = row["FinalPhases"]
+    expected_final = ("Active", "Isolated") if moving else ("Seating", "Rebuilding") if paid else (phase,)
+    require(len(final) == 2 and all(state in expected_final for state in final), f"Wrong final site phase for {name}")
+
+
+def verify_reach_service_recovery(name, seat, faction, row):
+    verify_probe_facts(row, name, Seat=seat, Faction=faction, DefaultPhase="Seating", DefaultIndependent=False,
+                       DefaultQuote=0, HiddenPhase="None", DisabledPhase="Disabled", Shots=1, DangerStock=70,
+                       DangerBuilder=0, DangerQuote=0, Jobs=2 if faction == "FarShore" else 1, PaidJobs=1,
+                       PaidHull="Worker", PaidAlloy=30, PaidRare=0, ActiveStock=5, Builder=positive_int,
+                       Worker=positive_int, ReleaseStock=70, ReleaseBuilder=0, RecoveryOnline=True, RecoveryStock=5,
+                       RecoveryHealth=50, RecoveryBuilder=0, OriginalRack=nonnegative_int, RecoveryRack=nonnegative_int)
+    require(row["Builder"] == row["Worker"] and row["RecoveryRack"] == row["OriginalRack"],
+            f"Invalid worker claim or recovered rack for {name}")
+
+
+def verify_reach_service_courier(name, seat, row):
+    verify_probe_facts(row, name, Seat=seat, Worker=positive_int, InitialRack=10, Trips=list,
+                       Stock=10, Delivered=10, Rack=0, Builder=0)
+    require(len(row["Trips"]) == 2, f"Missing or repeated courier trip for {name}")
+    for trip, cargo, before in zip(row["Trips"], (8, 2), (0, 8), strict=True):
+        verify_probe_facts(trip, name, Cargo=cargo, Stock=before, Delivered=before, Builder=row["Worker"],
+                           Rack=10-before-cargo, AfterStock=before+cargo, AfterDelivered=before+cargo)
 
 
 def verify_span_outcomes(selector, observations, result):
@@ -1020,6 +1131,34 @@ def positive_int(value):
 
 def nonnegative_int(value):
     return type(value) is int and value >= 0
+
+
+def verify_ridge_focus_coupled(selector, observations, result):
+    require(result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing or changed executable result for {selector}")
+    children = RIDGE_FOCUS_COUPLED[selector]
+    rows = probe_observations(observations, selector, *children)
+    if selector == GUARD_SCREEN_CASE:
+        arms = zip(rows[::4], rows[1::4], rows[2::4], rows[3::4], strict=True)
+        for seat, (held, armed, counter, raid) in enumerate(arms):
+            verify_probe_facts(held, selector, Seat=seat, Tick=positive_int, Stance="Hold",
+                               WorkerHealth=0, WorkerCargo=0, HeavyHealth=180, EscortCount=0)
+            verify_probe_facts(armed, selector, Seat=seat, Tick=positive_int, Stance="ArmedOnly",
+                               WorkerHealth=11, WorkerCargo=7, HeavyHealth=0, EscortCount=1)
+            verify_probe_facts(counter, selector, Seat=seat, Tick=positive_int,
+                               InitialImpact=9, RetunedImpact=15, HeavyHealth=141)
+            verify_probe_facts(raid, selector, Seat=seat, Tick=positive_int, PaidAlloy=positive_int,
+                               Price=positive_int, BuildTicks=0, InitialHealth=positive_int,
+                               RemainingHealth=positive_int)
+            require(raid["PaidAlloy"] == raid["Price"] and raid["RemainingHealth"] == raid["InitialHealth"] - 9,
+                    f"Changed paid depot or two-impact damage for seat {seat}")
+    else:
+        for seat, row in enumerate(rows):
+            verify_probe_facts(row, selector, Seat=seat, Tick=positive_int, DonorId=positive_int,
+                               ReturnedId=positive_int, TicketId=positive_int, Queued=0, ReturnedStock=0,
+                               DonorPreserved=True, ReturningWhileBlocked=True)
+            require(row["DonorId"] == row["ReturnedId"], f"Different refit donor returned for seat {seat}")
+    return {"children": list(children)}
 
 
 def drill_digest(value):

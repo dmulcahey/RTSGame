@@ -23,6 +23,7 @@ from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
+                              RIDGE_FOCUS_COUPLED, REACH_COUPLED,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
                               WORKS_RECOVERY_SPANS, DOCTRINE, DOCTRINE_SPANS, LIVE_OPENING_CUT_TICK,
                               LIVE_OPENING_DECISION_TICK, LIVE_OPENING_SPANS, doctrine_spans, observed_span_case)
@@ -360,6 +361,12 @@ COUPLED_CHILDREN = {
     f"case:public/{ARCHIVE_ASYNC}/{ARCHIVE_ASYNC_OWNER}": (
         f"{ARCHIVE_ASYNC}.{ARCHIVE_ASYNC_OWNER}", ("held-writer-terminal",)),
     WATCH_PRESSURE_ROOT: (f"{WATCH_PRESSURE}.{WATCH_PRESSURE_OWNER}", WATCH_PRESSURE_CHILDREN),
+}
+# Only these leaves of each larger owner share an invocation. Each leaf
+# must prove its own ordered predicates without claiming a clock per arm.
+COUPLED_PROBES = {
+    FOCUS_GAMEPLAY_ROOT: RIDGE_FOCUS_COUPLED,
+    REACH_ROOT: REACH_COUPLED,
 }
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
 ACTIVE_ROSTER_SEAT_CASES = {
@@ -857,6 +864,19 @@ def reviewed_gameplay(catalogue, admissions):
                           and children.isdisjoint(bindings) and children.isdisjoint(multiple),
                           f"Changed child coverage for {ticket}")
         coupled.update(dict.fromkeys(children, ticket))
+    identities = {(root, name) for root, name, _ in cases}
+    for owner, probes in COUPLED_PROBES.items():
+        _, provider, parent = owner.split("/")
+        expansion = catalogue["managedProbeChildren"].get(parent, ())
+        for ticket, expected in probes.items():
+            children = {(owner, name) for name in expected}
+            suite, _, suffix = ticket.partition(".")
+            workspace.require(suite == provider and expansion.count(suffix) == 1 and expected
+                              and len(children) == len(expected) and children <= identities
+                              and children.isdisjoint(coupled) and children.isdisjoint(bindings)
+                              and children.isdisjoint(multiple),
+                              f"Changed observed probe bindings for {ticket}")
+            coupled.update(dict.fromkeys(children, ticket))
     bound = bindings.keys() | multiple.keys()
 
     def report(group):
@@ -1501,14 +1521,15 @@ def account_gameplay_timing(reviewed, managed_execution):
             land = identity == LAND_PAID_TICKET and short_direct and ticket == LAND_ADMISSION
             roster = identity == ACTIVE_ROSTER_PAID and eligible and ticket == ACTIVE_ROSTER_FRESH
             family = COUPLED_CHILDREN.get(identity[0])
-            child = (family is not None and ticket == family[0] and identity[1] in family[1]
-                     and provider == identity[0].split("/")[1])
+            children = (family[1] if family and ticket == family[0] else
+                        COUPLED_PROBES.get(identity[0], {}).get(ticket, ()))
+            child = identity[1] in children and provider == identity[0].split("/")[1]
             workspace.require(selector is None and (land or roster or child),
                               "Changed owner of the coupled assertion")
             totals["coupledAssertions"] += 1
             result = outcomes.get(ticket) if roster or child or ticket in partitions else None
             if child and result and result["status"] == "passed":
-                workspace.require(result.get("verifiedChildren") == list(family[1]),
+                workspace.require(result.get("verifiedChildren") == list(children),
                                   f"Missing verified child observations for {ticket}")
             execution = result["status"] if result else "not-selected"
             case["execution"] = execution
@@ -1827,7 +1848,12 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                                   and all(job.get("timing") is True and job.get("hostEvidence") is False
                                           and not job.get("privateHost") for job in jobs),
                                   f"Missing or substituted {provider} invocation")
-            scenario.verify_families(path.parent / provider, jobs, outcome)
+            verified = scenario.verify_families(path.parent / provider, jobs, outcome)
+            for root, probes in COUPLED_PROBES.items():
+                if root.split("/")[1] == provider:
+                    for ticket, predicates in probes.items():
+                        workspace.require(verified and verified.get(ticket) == list(predicates),
+                                          f"Missing verified child observations for {ticket}")
             if provider == "RECORDED_PAIR":
                 # verify_families has already checked every host declaration,
                 # exact directory content, digest and interrupted companion.
@@ -1871,6 +1897,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                     job["key"]: dict(status="reused" if job["key"] in reused else "passed",
                                      resourceClass=job["resource"], timing=metrics.get(job["key"]))
                     for job in jobs})
+                for ticket, predicates in (verified or {}).items():
+                    managed_execution[provider]["cases"][ticket]["verifiedChildren"] = predicates
     verified_whole = set()
     for root in review["wholeShortDirect"]:
         provider = root.split("/")[1]

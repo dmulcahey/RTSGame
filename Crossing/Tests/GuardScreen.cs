@@ -88,6 +88,14 @@ namespace Crossing
                     Actor(d,other,decoy).Health == 75 && CompleteGuardStrike(d,seat,guns[0],decoy).Damage>0 &&
                     Actor(d,other,decoy).Health < 75, "Explicit raid should detach just one guard");
             }
+            var worker=d.View(seat).Units.Find(unit=>unit.Id==load);
+            var raider=d.View(other).Units.Find(unit=>unit.Id==heavy);
+            string policy=stance==FirePolicy.Hold ? "hold" : "armed-only";
+            Scenario.ObserveOutcome($"GuardScreen/screen-{policy}/seat-{seat}",new {
+                Seat=seat,Tick=d.Tick,Stance=stance.ToString(),
+                WorkerHealth=worker?.Health ?? 0,WorkerCargo=worker?.Cargo ?? 0,HeavyHealth=raider?.Health ?? 0,
+                EscortCount=guns.Count(id=>Actor(d,seat,id).EscortId==load)
+            },"RIDGE_SCENARIOS.DuelChecks.GuardScreen");
         }
 
         private static void CounterVolley(int seat)
@@ -138,6 +146,10 @@ namespace Crossing
             d.Step();
             Require(Actor(d,other,h).Health==156 && CompleteGuardStrike(d,seat,g,h).Damage==15 &&
                 Actor(d,other,h).Health==141, "Next guard interval ignored rate");
+            Scenario.ObserveOutcome($"GuardScreen/CounterVolley/seat-{seat}",new {
+                Seat=seat,Tick=d.Tick,InitialImpact=first.Damage,RetunedImpact=second.Damage,
+                HeavyHealth=Actor(d,other,h).Health
+            },"RIDGE_SCENARIOS.DuelChecks.GuardScreen");
         }
 
         private static void DepotRaid(int seat)
@@ -197,6 +209,10 @@ namespace Crossing
             d.Step();
             Require(Hp()==depot.Health-1 && CompleteGuardStrike(d,seat,gun,depot.Id).Damage==8 &&
                 Hp() == depot.Health-9, "Next depot strike ignored building-specific terms");
+            Scenario.ObserveOutcome($"GuardScreen/DepotRaid/seat-{seat}",new {
+                Seat=seat,Tick=d.Tick,build.PaidAlloy,Price=cfg.Price(Hull.Depot),depot.BuildTicks,
+                InitialHealth=depot.Health,RemainingHealth=Hp()
+            },"RIDGE_SCENARIOS.DuelChecks.GuardScreen");
         }
     }
 }

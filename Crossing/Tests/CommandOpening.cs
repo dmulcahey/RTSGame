@@ -81,7 +81,7 @@ namespace Crossing
             var ground = InvestmentAuthority(seat,faction);
             (int A,int B)? comparison=null;
             int pairs = 0;
-            void Pair(int style, int funds, int expected, string? field = null, int value = 0, RidgeMap? closed = null)
+            void Pair(string arm, int style, int funds, int expected, string? field = null, int value = 0, RidgeMap? closed = null)
             {
                 var board = closed?.WithPrivateDeposits() ?? ground;
                 var options = new List<(int, int)> {
@@ -91,7 +91,8 @@ namespace Crossing
                 var cfg = Preset(options.ToArray());
                 string label = $"Seat {seat} {faction}, {board.Code}, style {style}, {funds} alloy" +
                     (field == null ? "" : $", {field} {value}");
-                (byte[] Input, Directive[] Orders) Decide(int deployment)
+                (byte[] Input, Directive[] Orders, SitePhase Phase, int Builder, int Quote, SitePhase FinalPhase)
+                    Decide(int deployment)
                 {
                     var d = Scenario.Open(Arena.Ridge, west, Side.FarShore, cfg, false, board, deployment);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), label + " readiness");
@@ -129,10 +130,11 @@ namespace Crossing
                     brain(view, Apply);
                     var founding = sent.Where(Founding).ToArray();
                     var k = d.View(seat).HomeWorks;
+                    var decision = k;
                     if (expected == 0)
                     {
                         Require(founding.Length == 0 && k.Phase == SitePhase.None, label + " disabled order");
-                        return (before, sent.ToArray());
+                        return (before, sent.ToArray(), decision.Phase, decision.Builder, decision.Quote, k.Phase);
                     }
                     Require(founding.Length == 1, label + $" expected one industrial order, got {founding.Length}");
                     var issued = founding[0];
@@ -204,7 +206,7 @@ namespace Crossing
                         Require(lane.route != null,label + " anchored shop blocked loading");
                         SurveyTrip(game.Layout,(hand.X,hand.Y),lane.apron,lane.route!,label);
                     }
-                    return (before, sent.ToArray());
+                    return (before, sent.ToArray(), decision.Phase, decision.Builder, decision.Quote, k.Phase);
                 }
                 // A requested pair may be reassigned by the production
                 // solver. Compare only actual, distinct rival placements.
@@ -232,12 +234,28 @@ namespace Crossing
                     }
                     if(closed==null) comparison=(a,b);
                 }
-                Require(a>=0 && b>=0 && board.PairedHome(a,seat)==board.PairedHome(b,seat) &&
-                    board.PairedHome(a,1-seat)!=board.PairedHome(b,1-seat),label + " no private rival contrast");
+                Require(a>=0 && b>=0,label + " no private rival contrast");
+                int[] homes = { board.PairedHome(a,seat), board.PairedHome(b,seat) };
+                int[] rivals = { board.PairedHome(a,1-seat), board.PairedHome(b,1-seat) };
+                Require(homes[0]==homes[1] && rivals[0]!=rivals[1],label + " no private rival contrast");
                 var first = Decide(a);
                 var second = Decide(b);
-                Require(first.Input.SequenceEqual(second.Input) && first.Orders.SequenceEqual(second.Orders),
-                    label + " hidden deployment affected the decision");
+                bool sameInput = first.Input.SequenceEqual(second.Input);
+                bool sameOrders = first.Orders.SequenceEqual(second.Orders);
+                Require(sameInput && sameOrders,label + " hidden deployment affected the decision");
+                static string[] FoundingActions(Directive[] orders) => orders
+                    .Where(order => order.Action is Maneuver.Found or Maneuver.SiteWorks)
+                    .Select(order => order.Action.ToString()).ToArray();
+                Scenario.ObserveOutcome($"CommandOpening/seat-{seat}/{faction}/{arm}",new
+                {
+                    Seat=seat, Faction=faction.ToString(), Style=cfg[GridField("aiStyle")], Funds=cfg[GridField("startAlloy")],
+                    Option=field, Value=field==null ? 0 : cfg[GridField(field)],
+                    Closed=closed!=null, Draws=new[]{a,b}, Homes=homes, Rivals=rivals, SameInput=sameInput, SameOrders=sameOrders,
+                    Phases=new[]{first.Phase.ToString(),second.Phase.ToString()}, Builders=new[]{first.Builder,second.Builder},
+                    Quotes=new[]{first.Quote,second.Quote}, BuildPrice=cfg.WorksBuildPrice, WorksStock=cfg.WorksStock,
+                    FinalPhases=new[]{first.FinalPhase.ToString(),second.FinalPhase.ToString()},
+                    Founding=new[]{FoundingActions(first.Orders),FoundingActions(second.Orders)}
+                },casePrefix:"REACH.DuelChecks.CommandOpening");
                 ++pairs;
             }
             // With works disabled the first compact Custodian district
@@ -246,21 +264,21 @@ namespace Crossing
             bool detached=!fs && seat==0;
             if(detached)
             {
-                Pair(2,500,0,"worksEnabled",0);
+                Pair("detached-control",2,500,0,"worksEnabled",0);
                 Require(comparison is { A:0 },"Missing the detached depot decision");
                 comparison=null;
             }
-            foreach (int style in new[] { 0, 1, 2 }) Pair(style, 220, 1);
-            Pair(1, 500, 1);
-            Pair(2, 500, 2);
-            Pair(2, 500, 0, "worksEnabled", 0);
+            foreach (int style in new[] { 0, 1, 2 }) Pair($"style{style}-220-local",style,220,1);
+            Pair("style1-500-local",1,500,1);
+            Pair("style2-500-paid-work",2,500,2);
+            Pair("style2-500-disabled",2,500,0,"worksEnabled",0);
             if (fs)
             {
-                Pair(0, 500, 1);
-                Pair(2, 500, 1, closed: RidgeMap.Generate(68231, seat == 1));
-                Pair(2, 500, 1, "worksPrime", RidgeConfig.Standard.WorksStock);
+                Pair("style0-500-local",0,500,1);
+                Pair("style2-500-unavailable-prime",2,500,1,closed:RidgeMap.Generate(68231,seat==1));
+                Pair("style2-500-no-advantage",2,500,1,"worksPrime",RidgeConfig.Standard.WorksStock);
             }
-            else Pair(2, 500, 1, "worksBuildPrice", 600);
+            else Pair("style2-500-unaffordable-paid-work",2,500,1,"worksBuildPrice",600);
             Require(pairs==(fs ? 9 : detached ? 8 : 7),$"Incomplete private opening comparisons for {seat} {faction}");
             Console.WriteLine($"PASS seat {seat} {faction} industrial openings, {pairs} private deployment pairs, funded choice and fallback");
         }

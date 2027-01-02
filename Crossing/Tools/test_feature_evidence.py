@@ -18,6 +18,67 @@ INCOMPATIBLE = ("Crossing HDR target=CG-9 capability=unsupported environment=una
                 "refreshHz=60 refreshSource=window generation=3\n")
 
 
+class ReachCommandEvidence(unittest.TestCase):
+    def test_opening_requires_each_pair_and_the_detached_control(self):
+        selector = "REACH.DuelChecks.CommandOpeningFirstCustodians"
+        result = {"CaseId": selector, "Passed": True}
+        outcomes = []
+        for name, style, funds, phase, action, option, value in (
+            ("detached-control", 2, 500, "None", [], "worksEnabled", 0),
+            ("style0-220-local", 0, 220, "Seating", ["Found"], None, 0),
+            ("style1-220-local", 1, 220, "Seating", ["Found"], None, 0),
+            ("style2-220-local", 2, 220, "Seating", ["Found"], None, 0),
+            ("style1-500-local", 1, 500, "Seating", ["Found"], None, 0),
+            ("style2-500-paid-work", 2, 500, "Seating", ["SiteWorks"], None, 0),
+            ("style2-500-disabled", 2, 500, "None", [], "worksEnabled", 0),
+            ("style2-500-unaffordable-paid-work", 2, 500, "Seating", ["Found"], "worksBuildPrice", 600),
+        ):
+            paid = action == ["SiteWorks"]
+            outcomes.append(("CommandOpening/seat-0/Custodians/"+name, dict(
+                Seat=0, Faction="Custodians", Style=style, Funds=funds, Option=option, Value=value,
+                Closed=False, Draws=[0, 3] if name == "detached-control" else [4, 5], Homes=[1, 1],
+                Rivals=[2, 3], SameInput=True, SameOrders=True, Phases=[phase, phase],
+                Builders=[17, 17] if paid else [0, 0], Quotes=[260, 260] if paid else [0, 0],
+                BuildPrice=600 if option == "worksBuildPrice" else 260, WorksStock=10,
+                FinalPhases=[phase, phase], Founding=[action, action])))
+        self.assertEqual(evidence.verify_observations(selector, outcomes, result),
+                         {"children": [name for name, _ in outcomes[1:]]})
+        name, paid = outcomes[5]
+        for changed in (outcomes[1:], outcomes[:-1], [outcomes[0], *outcomes],
+                        [*outcomes[:4], outcomes[5], outcomes[4], *outcomes[6:]],
+                        [*outcomes[:5], (name, dict(paid, Quotes=[260, 0])), *outcomes[6:]],
+                        [*outcomes[:5], (name, dict(paid, Draws=[4, 7])), *outcomes[6:]]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, changed, result)
+        with self.assertRaisesRegex(ValueError, "executable result"):
+            evidence.verify_observations(selector, outcomes, {**result, "Passed": False})
+
+    def test_service_requires_both_courier_trips_and_cannot_credit_early(self):
+        selector = "REACH.DuelChecks.CommandService"
+        result = {"CaseId": selector, "Passed": True}
+        outcomes = []
+        for seat in (0, 1):
+            for faction in ("FarShore", "Custodians"):
+                outcomes.append((f"CommandService/seat-{seat}/{faction}", dict(
+                    Seat=seat, Faction=faction, DefaultPhase="Seating", DefaultIndependent=False, DefaultQuote=0,
+                    HiddenPhase="None", DisabledPhase="Disabled", Shots=1, DangerStock=70, DangerBuilder=0,
+                    DangerQuote=0, Jobs=2 if faction == "FarShore" else 1, PaidJobs=1, PaidHull="Worker",
+                    PaidAlloy=30, PaidRare=0, ActiveStock=5, Builder=17, Worker=17, ReleaseStock=70,
+                    ReleaseBuilder=0, RecoveryOnline=True, RecoveryStock=5, RecoveryHealth=50, RecoveryBuilder=0,
+                    OriginalRack=10, RecoveryRack=10)))
+            outcomes.append((f"CommandService/seat-{seat}/commissioned-courier-8-and-2", dict(
+                Seat=seat, Worker=19, InitialRack=10, Stock=10, Delivered=10, Rack=0, Builder=0,
+                Trips=[dict(Cargo=8, Stock=0, Delivered=0, Builder=19, Rack=2, AfterStock=8, AfterDelivered=8),
+                       dict(Cargo=2, Stock=8, Delivered=8, Builder=19, Rack=0, AfterStock=10, AfterDelivered=10)])))
+        self.assertEqual(evidence.verify_observations(selector, outcomes, result),
+                         {"children": [name for name, _ in outcomes]})
+        name, courier = outcomes[-1]
+        first, last = courier["Trips"]
+        for trips in ([first], [first, first], [last, first], [dict(first, Delivered=8), last]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, [*outcomes[:-1], (name, dict(courier, Trips=trips))], result)
+
+
 class FeatureEvidence(unittest.TestCase):
     def test_classify_observations_without_confusing_configuration_and_verification(self):
         for log, expected in ((BATCH, "environment unavailable"), (WINDOW, "inconclusive"),
@@ -423,6 +484,59 @@ def watch_observations():
         ("HeldVolleys/stock", watch_reading(stock)),
         ("HeldVolleys/installed-reserve", watch_reading(contacts)),
     ]
+
+
+class RidgeFocusEvidence(unittest.TestCase):
+    def test_guard_screen_requires_all_eight_observed_arms(self):
+        selector = "RIDGE_SCENARIOS.DuelChecks.GuardScreen"
+        result = dict(CaseId=selector, Passed=True)
+        observations = []
+        for seat in (0, 1):
+            facts = dict(Seat=seat, Tick=340)
+            observations.extend((
+                (f"GuardScreen/screen-hold/seat-{seat}", dict(facts, Stance="Hold", WorkerHealth=0,
+                                                              WorkerCargo=0, HeavyHealth=180, EscortCount=0)),
+                (f"GuardScreen/screen-armed-only/seat-{seat}", dict(facts, Stance="ArmedOnly", WorkerHealth=11,
+                                                                    WorkerCargo=7, HeavyHealth=0, EscortCount=1)),
+                (f"GuardScreen/CounterVolley/seat-{seat}", dict(facts, InitialImpact=9, RetunedImpact=15, HeavyHealth=141)),
+                (f"GuardScreen/DepotRaid/seat-{seat}", dict(facts, PaidAlloy=200, Price=200, BuildTicks=0,
+                                                            InitialHealth=300, RemainingHealth=291)),
+            ))
+        self.assertTrue(evidence.observed_case(selector))
+        self.assertEqual(evidence.verify_observations(selector, observations, result),
+                         dict(children=[name for name, _ in observations]))
+        for bad in (observations[:-1], [*observations[:-1], observations[0]],
+                    [observations[1], observations[0], *observations[2:]]):
+            with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted observations"):
+                evidence.verify_observations(selector, bad, result)
+        for index, field, changed in ((0, "Seat", 1), (1, "WorkerCargo", 0), (2, "RetunedImpact", 9),
+                                      (3, "PaidAlloy", 201), (7, "RemainingHealth", 299)):
+            with self.subTest(field=field):
+                bad = observations.copy()
+                name, facts = bad[index]
+                bad[index] = name, dict(facts, **{field: changed})
+                with self.assertRaises(ValueError):
+                    evidence.verify_observations(selector, bad, result)
+        with self.assertRaisesRegex(ValueError, "Missing or changed executable result"):
+            evidence.verify_observations(selector, observations, dict(result, Passed=False))
+
+    def test_training_checks_requires_both_refit_donors_and_no_double_payment(self):
+        selector = "RIDGE_SCENARIOS.DuelChecks.TrainingChecks"
+        result = dict(CaseId=selector, Passed=True)
+        first = ("TrainingChecks/seat-0", dict(Seat=0, Tick=7, DonorId=8, ReturnedId=8, TicketId=4,
+                                               Queued=0, ReturnedStock=0, DonorPreserved=True, ReturningWhileBlocked=True))
+        second = ("TrainingChecks/seat-1", dict(first[1], Seat=1, DonorId=15, ReturnedId=15, TicketId=7))
+        self.assertTrue(evidence.observed_case(selector))
+        self.assertEqual(evidence.verify_observations(selector, [first, second], result),
+                         dict(children=["TrainingChecks/seat-0", "TrainingChecks/seat-1"]))
+        for bad in ([first], [first, first], [second, first],
+                    [first, (second[0], dict(second[1], ReturnedId=8))],
+                    [first, (second[0], dict(second[1], ReturnedStock=1))],
+                    [first, (second[0], dict(second[1], ReturningWhileBlocked=False))]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, bad, result)
+        with self.assertRaisesRegex(ValueError, "Missing or changed executable result"):
+            evidence.verify_observations(selector, [first, second], dict(result, CaseId="RIDGE_MANAGED.DuelChecks.TrainingChecks"))
 
 
 class WatchPressureEvidence(unittest.TestCase):

@@ -230,6 +230,28 @@ class Dispatch(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "reviewed gameplay case selector|direct gameplay selector"):
                     checkout.inventory(bad, catalogue["inventory"])
 
+    def test_grouped_probe_cannot_claim_another_owners_result_or_time(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        ticket = "RIDGE_SCENARIOS.DuelChecks.GuardScreen"
+        cases = checkout.inventory(catalogue, catalogue["inventory"])[3]
+        grouped = [c for c in cases["caseBindings"] if c.get("assertedWith") == ticket]
+        self.assertEqual(len(grouped), 8)
+        children = [f"GuardScreen/{name}/seat-{seat}" for seat in (0, 1)
+                    for name in ("screen-hold", "screen-armed-only", "CounterVolley", "DepotRaid")]
+        self.assertCountEqual([c["predicate"] for c in grouped], children)
+        result = dict(status="passed", verifiedChildren=children,
+                      timing=dict(CaseId=ticket, Passed=True, LiveTicks=300, LiveUs=1000))
+        execution = {"RIDGE_SCENARIOS": {"cases": {ticket: result}}}
+        checkout.account_gameplay_timing(cases, execution)
+        self.assertEqual(cases["timingCoverage"]["allAtOrAboveThreshold"], 0)
+        self.assertTrue(all(c["execution"] == "passed" for c in grouped))
+        grouped[0]["assertedWith"] = "RIDGE_SCENARIOS.DuelChecks.TrainingChecks"
+        with self.assertRaisesRegex(ValueError, "owner of the coupled assertion"):
+            checkout.account_gameplay_timing(cases, execution)
+        catalogue["managedProbeChildren"]["DuelChecks.RidgeFocus"].remove("DuelChecks.GuardScreen")
+        with self.assertRaises(ValueError):
+            checkout.inventory(catalogue, catalogue["inventory"])
+
     def test_managed_case_contract_survives_provider_dispatch(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         seeds = (2084856628, 1408601680, 2134721695, 1801307233)
@@ -254,13 +276,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 510, 584), (emitted, 540, 554)):
+        for state, exact, unbound in ((original, 510, 536), (emitted, 540, 506)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1127, 637, 490))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 33)
+            self.assertEqual(report["coupledAssertionBindings"], 81)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -317,6 +339,9 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(all(row["selector"] is None and row["assertedWith"] == "DRILL.Managed"
                             and row["execution"] == "not-selected" for row in drill))
         for provider, ticket, children in (
+                ("RIDGE_SCENARIOS", "RIDGE_SCENARIOS.DuelChecks.TrainingChecks",
+                 ["TrainingChecks/seat-0", "TrainingChecks/seat-1"]),
+                ("REACH", "REACH.DuelChecks.CommandService", list(checkout.REACH_COUPLED["REACH.DuelChecks.CommandService"])),
                 ("DRILL", "DRILL.Managed", list(checkout.DRILL_MANAGED_CHILDREN)),
                 ("ARCHIVE_ASYNC", "ARCHIVE_ASYNC.DuelChecks.ArchiveAsyncChecks", ["held-writer-terminal"]),
                 ("WATCH_PRESSURE", "WATCH_PRESSURE.DuelChecks.WatchPressure",

@@ -84,6 +84,11 @@ namespace Crossing
                     d.View(seat).Stock == 0 && d.View(seat).Rare == setup.StartRare &&
                     d.View(seat).Units.Where(c => c.Seat == seat && c.Kind == Hull.Worker)
                         .All(c => plugs.Contains(c.Id)), "Reopened exit replaced the donor or paid twice");
+                Scenario.ObserveOutcome($"TrainingChecks/seat-{seat}",new {
+                    Seat=seat,Tick=d.Tick,DonorId=ticket.DonorId,ReturnedId=back.Id,TicketId=ticket.Id,
+                    Actor(d,seat,works).Queued,ReturnedStock=d.View(seat).Stock,
+                    DonorPreserved=sameActor(),ReturningWhileBlocked=returning.Returning
+                },"RIDGE_SCENARIOS.DuelChecks.TrainingChecks");
         }
 
         // An authorized order can overlap a future site. Automatic parking
