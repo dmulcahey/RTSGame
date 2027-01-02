@@ -20,6 +20,8 @@ namespace Crossing
         public static bool Queueable(Maneuver action) => action is Maneuver.March or Maneuver.Attack or
             Maneuver.Gather or Maneuver.Repair or Maneuver.Escort or Maneuver.Resupply;
         public static bool Producer(Hull h) => RidgeDesigns.Roles.Has(h, RidgeDesigns.Role.WorkerProducer);
+        internal static bool ReceivingYard(Hull kind,int ticks,int health) =>
+            ticks==0 && health>0 && Producer(kind);
         public static bool Armed(Hull h) => RidgeDesigns.Roles.Has(h, RidgeDesigns.Role.Armed);
         internal static bool ArmedThreat(bool hostile,RidgeConfig config,Hull kind,int health,int buildTicks) =>
             hostile && health>0 && buildTicks==0 && config.Damage(kind)>0;
@@ -460,7 +462,7 @@ namespace Crossing
                 bool receiver=false;
                 foreach(var home in units)
                 {
-                    if(home.Seat!=worker.Seat || home.BuildTicks>0 || !RidgeStanding.Producer(home.Kind)) continue;
+                    if(!CanReceiveSeam(worker,home)) continue;
                     var dest=layout.DeliveryAt(home.Pad,slot,layout.NorthFace(home.Pad,id));
                     if(SafeTripFrom(worker,point,dest)) { receiver=true; break; }
                 }

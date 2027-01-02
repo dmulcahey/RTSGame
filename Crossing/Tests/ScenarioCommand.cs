@@ -1217,18 +1217,37 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                     if (!harvest.Receiver(i, out RidgeSite rSite)) continue;
                     Contact? dep = query.Contact(rSite.Id);
                     if (!map.FreePlacement && (!knownSeam || dep == null)) continue;
+                    int prior = openDeliveries;
+                    var candidates = serviceCandidates;
+                    var obstacles = disclosedObstacles;
+                    void Offer((int X,int Y) door,string face,int lane)
+                    {
+                        bool doorLegal = RidgeConvoy.Fits(map, Hull.Worker, door.X, door.Y) &&
+                            (!map.FreePlacement || map.Visible(door.X, door.Y, rSite.X, rSite.Y)) &&
+                            !harvest.Taken(me, null, door.X, door.Y);
+                        if (doorLegal && door == (me.TargetX, me.TargetY)) matchedReceiver = rSite.Id;
+                        if (!doorLegal || PointBlocked(map.Scale, Hull.Worker, door.X, door.Y, obstacles)) return;
+                        openDeliveries++;
+                        if (loadedWorker) candidates.Add((door, rSite.Id, face, lane));
+                    }
                     bool[] faces = map.FreePlacement ? new[] { true, false } : new[] { map.NorthFace(dep!.Pad, node) };
                     foreach (bool north in faces)
                     for (int lane = 0; lane < RidgeLayout.SlotCount; lane++)
                     {
                         var door = map.FreePlacement ? rSite.Delivery(lane, north) : map.DeliveryAt(dep!.Pad, lane, north);
-                        bool doorLegal = RidgeConvoy.Fits(map, Hull.Worker, door.X, door.Y) &&
-                            (!map.FreePlacement || map.Visible(door.X, door.Y, rSite.X, rSite.Y)) &&
-                            !harvest.Taken(me, null, door.X, door.Y);
-                        if (doorLegal && door == (me.TargetX, me.TargetY)) matchedReceiver = rSite.Id;
-                        if (!doorLegal || PointBlocked(map.Scale, Hull.Worker, door.X, door.Y, disclosedObstacles)) continue;
-                        openDeliveries++;
-                        if (loadedWorker) serviceCandidates.Add((door, rSite.Id, north ? "N" : "S", lane));
+                        Offer(door,north ? "N" : "S",lane);
+                    }
+                    // The planner can fall back to the side stands. A lane may
+                    // since have reopened while the carrier kept its order.
+                    if (map.FreePlacement)
+                    {
+                        bool fallback = prior == openDeliveries;
+                        for (int side = 0; side < RidgeSite.Faces; side++)
+                        {
+                            var door = rSite.Approach(side);
+                            if ((fallback || door == (me.TargetX,me.TargetY)) && rSite.ReceivingIndex(door)==side)
+                                Offer(door,"side",side);
+                        }
                     }
                 }
             }
@@ -1355,28 +1374,27 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             Unit actor, Unit rec, int physNode, bool hasPhysNode, (int X, int Y) door, int? requiredSlot, out string reason)
         {
             if (actor.Scrap == 0 && ColdShop(actor.Seat)) { reason = "cold-shop"; return false; }
-            if (rec.Seat != actor.Seat || !CanReceiveSeam(actor, rec) || (!layout.FreePlacement && !hasPhysNode))
+            if (!CanReceiveSeam(actor, rec) || (!layout.FreePlacement && !hasPhysNode))
             { reason = "receiver-ineligible"; return false; }
-            var site = layout.FreePlacement ? SiteOf(rec) : default;
-            bool[] faces = layout.FreePlacement ? new[] { true, false } : new[] { layout.NorthFace(rec.Pad, physNode) };
-            foreach (bool north in faces)
-            for (int lane = 0; lane < RidgeLayout.SlotCount; lane++)
+            StandAccess access;
+            if (layout.FreePlacement) access = ReceivingStand(SiteOf(rec),door);
+            else
             {
-                if (requiredSlot.HasValue && lane != requiredSlot.Value) continue;
-                var stand = layout.FreePlacement ? site.Delivery(lane, north) : layout.DeliveryAt(rec.Pad, lane, north);
-                if (stand != door) continue;
-                bool open = layout.FreePlacement
-                    ? StandClear(AccessFor(CurrentPassages, site), CurrentPassages, site,
-                        RidgeSite.Faces + 2 * lane + (north ? 1 : 0), door.X, door.Y) &&
-                      CurrentPassages.Visible(door.X, door.Y, site.X, site.Y)
-                    : DestinationFits(CurrentPassages, actor, door.X, door.Y);
-                if (!open) { reason = "receiver-stand-blocked"; return false; }
-                if (AssignedScan(actor, door.X, door.Y, null, default)) { reason = "delivery-reserved"; return false; }
-                reason = "legal-delivery-order";
-                return true;
+                access = StandAccess.Missing;
+                bool north = layout.NorthFace(rec.Pad, physNode);
+                for (int lane = 0; lane < RidgeLayout.SlotCount; lane++)
+                {
+                    if (requiredSlot.HasValue && lane != requiredSlot.Value) continue;
+                    if (layout.DeliveryAt(rec.Pad,lane,north) != door) continue;
+                    access = DestinationFits(CurrentPassages,actor,door.X,door.Y) ? StandAccess.Open : StandAccess.Blocked;
+                    break;
+                }
             }
-            reason = "not-at-delivery-stand";
-            return false;
+            if (access==StandAccess.Missing) { reason = "not-at-delivery-stand"; return false; }
+            if (access!=StandAccess.Open) { reason = "receiver-stand-blocked"; return false; }
+            if (AssignedScan(actor, door.X, door.Y, null, default)) { reason = "delivery-reserved"; return false; }
+            reason = "legal-delivery-order";
+            return true;
         }
 
         private (bool Legal, string Reason) EvaluatePhysicalService(
@@ -1516,7 +1534,7 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                         undisclosedBlocked = true;
                     continue;
                 }
-                if (cand.Face == "N" || cand.Face == "S")
+                if (cand.ReceiverId > 0)
                 {
                     if (Find(cand.ReceiverId) is not Unit rec)
                     {

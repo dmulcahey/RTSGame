@@ -16,8 +16,6 @@ namespace Crossing
             internal readonly Hull Kind;
             internal Stand(int id,Hull kind,int x,int y,int heading=0)
             { Id=id; Kind=kind; X=x; Y=y; Heading=heading; }
-            internal static bool Receiver(Hull kind,int ticks,int health) =>
-                ticks==0 && health>0 && RidgeStanding.Producer(kind);
             internal static bool Reserves(Hull kind) => RidgeStats.Mobile(kind) && !RidgeStats.Marine(kind);
         }
 
@@ -126,7 +124,7 @@ namespace Crossing
             else
             {
                 var c=contacts[index];
-                if(c.Seat!=seat || !Stand.Receiver(c.Kind,c.BuildTicks,c.Health)) return false;
+                if(c.Seat!=seat || !RidgeStanding.ReceivingYard(c.Kind,c.BuildTicks,c.Health)) return false;
                 site=new RidgeSite(c);
             }
             return true;
@@ -270,7 +268,7 @@ namespace Crossing
             void Consider(Unit u)
             {
                 if(u.Health<=0) return;
-                if(RidgeHarvestFacts.Stand.Receiver(u.Kind,u.BuildTicks,u.Health))
+                if(RidgeStanding.ReceivingYard(u.Kind,u.BuildTicks,u.Health))
                     (stands??=new()).Add(new RidgeHarvestFacts.Stand(u.Id,u.Kind,u.MapX,u.MapY,u.Heading));
                 else if(SensitiveDestination(u) && RidgeHarvestFacts.Stand.Reserves(u.Kind))
                 {

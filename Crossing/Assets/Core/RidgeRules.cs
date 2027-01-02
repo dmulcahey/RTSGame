@@ -1166,8 +1166,7 @@ namespace Crossing
             (int X, int Y) target = default;
             foreach (var depot in units.Sites)
             {
-                if (depot.Seat != worker.Seat || depot.BuildTicks != 0 ||
-                    (depot.Kind != Hull.Base && depot.Kind != Hull.Depot)) continue;
+                if (!CanReceiveSeam(worker,depot)) continue;
                 // Receiver faces belong to the building. The same seam may
                 // be north of one producer and south of the next.
                 var p = layout.DeliveryAt(depot.Pad, worker.Slot, layout.NorthFace(depot.Pad, worker.NodeId));
@@ -1213,7 +1212,7 @@ namespace Crossing
             if(Distance2(worker,door.X,door.Y)>=Distance2(worker,worker.DeliveryX,worker.DeliveryY) ||
                 Assigned(worker,door.X,door.Y)) return;
             var map=PassagePlan(worker,worker.X,worker.Y);
-            if(!StandClear(AccessFor(map,site),map,site,RidgeSite.Faces+2*lane+(north?1:0),door.X,door.Y) ||
+            if(!StandClear(AccessFor(map,site),map,site,RidgeSite.DeliveryIndex(lane,north),door.X,door.Y) ||
                 !map.TurnClear(worker.Kind,worker.X,worker.Y,door.X,door.Y)) return;
             using var lease=new DetourScratch(this);
             var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
@@ -1311,12 +1310,12 @@ namespace Crossing
                 if (receiver==null || !CanReceiveSeam(worker,receiver)) { RidgeReturn(worker); return; }
                 var point = layout.FreePlacement ? (X:worker.DeliveryX,Y:worker.DeliveryY) :
                     layout.DeliveryAt(receiver.Pad,worker.Slot,layout.NorthFace(receiver.Pad,worker.NodeId));
-                if(layout.FreePlacement && !CurrentPassages.Visible(point.X,point.Y,receiver.MapX,receiver.MapY))
+                if(layout.FreePlacement && ReceivingStand(SiteOf(receiver),point)!=StandAccess.Open)
                 { RidgeReturn(worker,true); return; }
                 if (Distance2(worker, point.X, point.Y) > 1) { RidgeReturn(worker); return; }
                 if(worker.Scrap>0) { GridDeposit(worker); return; }
                 if(ColdShop(worker.Seat)) return;
-                DeliverSeam(worker);
+                if(!DeliverSeam(new SeamDelivery(Participants.Seat(worker.Seat),worker,receiver))) return;
                 if(worker.DropOnly) { ReleaseTask(worker); return; }
                 if (!SupplyKnown(worker.Seat,worker.NodeId,worker) ||
                     worker.Duty!=Duty.Off && RidgeLayout.IsRare(site.Type)!=(worker.Duty==Duty.Rare) ||

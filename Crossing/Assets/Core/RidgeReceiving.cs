@@ -54,7 +54,7 @@ namespace Crossing
 
         private bool StandClear(Frontage? access,RidgeMap map,in RidgeSite site,int index,int x,int y)
         {
-            var rows=access==null ? null : access.Clear??=new bool?[RidgeSite.Faces+2*RidgeLayout.SlotCount];
+            var rows=access==null ? null : access.Clear??=new bool?[RidgeSite.ReceivingStands];
             if(rows?[index] is bool clear)
             {
                 ApproachRead(true);
@@ -64,6 +64,18 @@ namespace Crossing
             bool open=!map.Blocked(x,y) && map.Visible(x,y,site.X,site.Y);
             if(rows!=null) rows[index]=open;
             return open;
+        }
+
+        private enum StandAccess : byte { Missing, Blocked, Open }
+
+        private StandAccess ReceivingStand(in RidgeSite site,(int X,int Y) point)
+        {
+            int index=site.ReceivingIndex(point);
+            if(index<0) return StandAccess.Missing;
+            var map=CurrentPassages;
+            // Never replace the seat's planning cache with private ground.
+            return StandClear(null,map,site,index,point.X,point.Y)
+                ? StandAccess.Open : StandAccess.Blocked;
         }
 
         private IEnumerable<(int X,int Y)> ConstructionFaces(RidgeMap map,RidgeSite site)
@@ -211,8 +223,7 @@ namespace Crossing
             var receivers=new List<(Unit Site,RidgeSite Footprint,double Bound)>();
             foreach(var site in SupplySites(worker.Seat))
             {
-                if(site.Seat!=worker.Seat || site.Health<=0 || site.BuildTicks!=0 ||
-                    !RidgeStanding.Producer(site.Kind)) continue;
+                if(!CanReceiveSeam(worker,site)) continue;
                 var box=SiteOf(site);
                 int reach=Math.Max(box.HalfX+RidgeSite.Access,Math.Max(
                     Math.Abs(box.Delivery(0,true).X-box.X),Math.Abs(box.Delivery(0,false).X-box.X)));
@@ -247,7 +258,7 @@ namespace Crossing
                 void Lane(int lane,bool upper)
                 {
                     var point=footprint.Delivery(lane,upper);
-                    Consider(point,RidgeSite.Faces+2*lane+(upper ? 1 : 0));
+                    Consider(point,RidgeSite.DeliveryIndex(lane,upper));
                 }
                 bool preferredDetoured=false;
                 for(int pass=looseScrap ? 1 : 0;pass<3;pass++)

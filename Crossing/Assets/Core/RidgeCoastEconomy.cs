@@ -30,12 +30,38 @@ namespace Crossing
         }
 
         private bool CanReceiveSeam(Unit carrier,Unit receiver) =>
-            InPlay(carrier.Seat) && receiver.Seat==carrier.Seat && receiver.Health>0 && receiver.BuildTicks==0 &&
-            (carrier.Kind==Hull.Skimmer ? receiver.Kind==Hull.Dock : RidgeStanding.Producer(receiver.Kind));
+            InPlay(carrier.Seat) && receiver.Seat==carrier.Seat && (carrier.Kind==Hull.Skimmer ?
+                receiver.Kind==Hull.Dock && receiver.Health>0 && receiver.BuildTicks==0 :
+                RidgeStanding.ReceivingYard(receiver.Kind,receiver.BuildTicks,receiver.Health));
 
-        private void DeliverSeam(Unit carrier)
+        // Construct only at arrival. The trip holds neither a credit nor a
+        // right to a particular yard. Both actor keys belong to this match.
+        private readonly ref struct SeamDelivery
         {
-            int seat=carrier.Seat;
+            internal readonly SeatId Owner;
+            internal readonly ActorKey Carrier, Receiver;
+            internal SeamDelivery(SeatId owner,Unit carrier,Unit receiver)
+            { Owner=owner; Carrier=carrier.Key; Receiver=receiver.Key; }
+        }
+
+        // Each mover owns its approach and retry policy. The ledger consumes
+        // the current load once, after combat, under the owner's current rules.
+        private bool DeliverSeam(in SeamDelivery delivery)
+        {
+            if(units.Hot.Resolve(delivery.Carrier) is not Unit carrier ||
+                units.Hot.Resolve(delivery.Receiver) is not Unit receiver ||
+                !(carrier.Kind switch
+                {
+                    Hull.Worker or Hull.Skimmer => Phase==RidgePhase.Work,
+                    Hull.Thimble or Hull.Sluice => Phase==RidgePhase.Economy,
+                    _ => false
+                }) ||
+                carrier.Seat!=delivery.Owner.Index || carrier.Receiver!=receiver.Id ||
+                !CanReceiveSeam(carrier,receiver) || carrier.Health<=0 || carrier.BuildTicks!=0 ||
+                !carrier.Returning || carrier.State!=Work.Return || carrier.Path?.Count>0 ||
+                carrier.Cargo<=0 || carrier.AmmoPack!=0 || carrier.Scrap!=0 ||
+                !DirectiveCodec.ValidCargo(carrier.Kind,carrier.Cargo,carrier.CargoKind,carrier.Scrap)) return false;
+            int seat=delivery.Owner.Index;
             if(carrier.CargoKind==0)
             {
                 // Civic stores feed land receiving yards only.
@@ -60,6 +86,7 @@ namespace Crossing
             carrier.Cargo=carrier.CargoKind=0;
             carrier.LoadNode=carrier.Receiver=-1;
             carrier.Returning=false;
+            return true;
         }
 
         private bool SkimKnown(int seat,int node) =>
@@ -226,7 +253,7 @@ namespace Crossing
                     return;
                 }
                 if(ColdShop(boat.Seat)) { boat.Standby=Standby.Carrying; return; }
-                DeliverSeam(boat);
+                if(!DeliverSeam(new SeamDelivery(Participants.Seat(boat.Seat),boat,dock))) return;
                 boat.Standby=Standby.Ready;
                 var source=layout.Site(node);
                 if(boat.DropOnly || !layout.Active(Config,node) ||

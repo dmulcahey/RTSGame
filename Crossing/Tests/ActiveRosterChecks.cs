@@ -2486,6 +2486,21 @@ namespace Crossing
             Require(paid.Live==before.Live && paid.Queued==1 && paid.ProductionTicks>0 &&
                 paid.Seats[0].ProductionTicks>0 && paid.Seats[1].ProductionTicks==0,
                 "Queued production inflated the field roster or credited the wrong owner.");
+            // The same grant that allowed March must never assign an allied
+            // worker to a treasury, including via the standing order queue.
+            var owner=game.View(1);
+            var allyView=game.View(0);
+            var hand=owner.Units.First(c=>c.Seat==1 && c.Kind==Hull.Worker);
+            int node=RidgeLayout.HomeNode(owner.HomePad);
+            var gather=new Directive(Maneuver.Gather,hand.Id,node);
+            var prior=game.SaveState();
+            Require(allyView.Controls(1) && allyView.ReportedContact(hand.Id) is Contact shared &&
+                RidgeStanding.WorkerGatherEligibility(allyView,shared,node)=="Select your worker." &&
+                !game.Apply(0,gather) &&
+                !game.Apply(0,new Directive(Maneuver.Gather,hand.Id,node,flags:OrderFlags.Append)) &&
+                prior.SequenceEqual(game.SaveState()) &&
+                RidgeStanding.WorkerGatherEligibility(owner,hand,node)=="" && game.Apply(1,gather),
+                "A tactical grant acquired resource rights or denied the actual owner.");
             history.Capture().Verify();
         }
 

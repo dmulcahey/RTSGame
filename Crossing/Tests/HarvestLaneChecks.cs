@@ -72,6 +72,34 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // Adverse controls on a disposable fork of a real loaded return.
+        // A stale destination is not proof the worker is at a receiving face.
+        internal void MisdirectReturn(int worker,int receiver)
+        {
+            var u=Find(worker)!;
+            if(!layout.FreePlacement || u.Kind!=Hull.Worker || !u.Returning || u.Cargo<=0 ||
+                u.Path?.Count!=1 || u.Receiver<=0) throw new InvalidOperationException("Missing final haul leg.");
+            if(receiver>0) u.Receiver=receiver;
+            else
+            {
+                RidgeStop(u);
+                u.DeliveryX=u.MapX;
+                u.DeliveryY=u.MapY;
+            }
+        }
+
+        // The private settlement boundary must reject an empty operation or
+        // an otherwise identical actor key from a different restored match.
+        internal void CheckDeliveryKeys(int worker,Duel other)
+        {
+            var u=Find(worker)!;
+            if(DeliverSeam(default) ||
+                DeliverSeam(new SeamDelivery(Participants.Seat(u.Seat),other.Find(worker)!,Find(u.Receiver)!)))
+                throw new InvalidOperationException("Settled an empty or foreign delivery.");
+        }
+
+        internal void CorruptMaterial(int worker) => Find(worker)!.CargoKind=2;
+
         [ThreadStatic] private static int pickupHits,pickupSearches;
         partial void PickupScan(bool reused)
         {
@@ -1285,6 +1313,94 @@ namespace Crossing
             Command(4,1,new Directive(Maneuver.Train,trainer,(int)Hull.Thimble));
         }
 
+        private static int SupplyTravel(Duel game,int seat,int id)
+        {
+            int speed=Actor(game,seat,id).Speed;
+            Require(speed>0,"Expected a mobile home hauler");
+            return (RidgeHomestead.SearchReach*Duel.Rate+speed-1)/speed;
+        }
+
+        // Reissue the actual Gather through the host, then restore immediately
+        // before and after settlement. The recorded scan is the independent
+        // control for the entire ordered state, including both banks.
+        private static void CheckSupplySettlement(RecordedMatch match,int beforeOrder,int delivered)
+        {
+            var input=match.Input(beforeOrder);
+            int worker=RidgeHomestead.OpeningId(0,1);
+            var game=match.Fork(input.Tick,beforeOrder);
+            var opening=game.View(0);
+            int node=HomeNode(opening.HomePad);
+            var gather=new Directive(Maneuver.Gather,worker,node);
+            Require(input.Accepted && input.Seat==0 && input.Origin==InputOrigin.Player && input.Order.Same(gather) &&
+                RidgeStanding.WorkerGatherEligibility(opening,opening.ReportedContact(worker)!,node)=="",
+                "Missing the permitted recorded worker and home seam");
+            var stream=new DuelHost.Commands();
+            Require(stream.Decide(game,0,1,gather,out bool changed,out var receipt) && changed &&
+                receipt.Stage==RidgeOrderStage.Accepted && receipt.Tick==input.Tick &&
+                receipt.Seat==0 && receipt.Unit==worker,"Host refused the previewed Gather");
+            int applied=beforeOrder+1;
+            Advance(game,delivered-input.Tick-1);
+            var restored=match.Open(delivered-1,applied);
+            var loaded=game.View(0);
+            var hand=loaded.ReportedContact(worker)!;
+            var home=Own(game,0,Hull.Base);
+            Require(restored.Applied==applied && restored.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                hand.State==Work.Return && hand.Cargo==8 && loaded.Delivered==0 && loaded.Stock==opening.Stock &&
+                opening.Remaining[node]-loaded.Remaining[node]==8 && game.HarvestSample(worker).Receiver==home.Id &&
+                SupplyFace(home,(hand.TargetX,hand.TargetY)) && !SupplyFace(home,(hand.X,hand.Y)),
+                "Saved last leg lost its eight units, unpaid balance, or actual receiving face");
+            var cut=game.CaptureCheckpoint();
+            game.CheckDeliveryKeys(worker,restored.Game);
+            game.Step();
+            var paid=game.View(0);
+            restored.Seek(delivered,applied);
+            var final=game.SaveState();
+            Require(final.SequenceEqual(restored.Game.SaveState()) && paid.Stock-opening.Stock==10 &&
+                paid.Delivered==10 && loaded.HomeWorks.Rack-paid.HomeWorks.Rack==2 &&
+                paid.Remaining[node]==loaded.Remaining[node] && paid.ReportedContact(worker)!.Cargo==0 &&
+                hand.Cargo==8 && loaded.Delivered==0,"One return must post eight ore and two from the rack once");
+            long operation=game.Operation;
+            var stop=new Directive(Maneuver.Stop,worker);
+            Require(stream.Decide(game,0,1,gather,out changed,out var retry) && !changed && retry.Equals(receipt) &&
+                !stream.Decide(game,0,1,stop,out _,out _) && !stream.Decide(game,1,1,gather,out _,out _) &&
+                !stream.Decide(restored.Game,0,1,gather,out _,out _) && stream.Received==1 &&
+                game.Operation==operation && final.SequenceEqual(game.SaveState()),"Gather retry changed a settled load");
+
+            var cancelled=cut.Restore();
+            Order(cancelled,0,Maneuver.Stop,worker);
+            void Unpaid(Duel fork,string why)
+            {
+                fork.Step();
+                var v=fork.View(0);
+                Require(v.Delivered==0 && v.Stock==loaded.Stock && v.Rare==loaded.Rare &&
+                    v.HomeWorks.Rack==loaded.HomeWorks.Rack &&
+                    v.Remaining[node]==loaded.Remaining[node] && v.ReportedContact(worker)!.Cargo==8,why);
+            }
+            Unpaid(cancelled,"Stopped return settled or lost its earned cargo");
+            Order(cancelled,0,Maneuver.Gather,worker,node);
+            Until(cancelled,SupplyTravel(cancelled,0,worker),()=>cancelled.HarvestSample(worker).Cargo==0,
+                "Reauthorized return never settled");
+            Require(cancelled.View(0).Delivered==10 && cancelled.View(0).Stock==paid.Stock &&
+                cancelled.View(0).Remaining[node]==paid.Remaining[node],"Reauthorization lost or duplicated earned work");
+            var foreign=cut.Restore();
+            foreign.MisdirectReturn(worker,Own(foreign,1,Hull.Base).Id);
+            Unpaid(foreign,"Foreign receiver earned a credit");
+            var ineligible=cut.Restore();
+            ineligible.MisdirectReturn(worker,worker);
+            Unpaid(ineligible,"The carrier doubled as its own receiving yard");
+            var malformed=cut.Restore();
+            malformed.CorruptMaterial(worker);
+            Unpaid(malformed,"An unknown material tag paid at a valid receiving face");
+            var stale=cut.Restore();
+            stale.MisdirectReturn(worker,0);
+            Unpaid(stale,"A stale destination outside the receiving face paid remotely");
+            Until(stale,SupplyTravel(stale,0,worker),()=>stale.HarvestSample(worker).Cargo==0,
+                "The stale destination prevented a fresh lawful return");
+            Require(stale.View(0).Delivered==10 && stale.View(0).Stock==paid.Stock,
+                "Replanning the final approach changed the amount due");
+            Console.WriteLine($"PASS host Gather, retry, cancellation and receiving face at {delivered}/{applied}");
+        }
+
         private static void RecordedSupply()
         {
             const string id="harvest-recorded-supply";
@@ -1293,6 +1409,7 @@ namespace Crossing
             var baseline=ForkHarvestComparison(game,journal,out var reference);
             using var controlJournal=reference;
             int rig=inputs.Rig;
+            int firstDelivery=0;
             byte[] Delivery(Duel branch,MatchRecording recording,bool scan,out (int Receivers,int Stands) visited,
                 out (int Collectors,int Hits,int Reads) work)
             {
@@ -1303,15 +1420,9 @@ namespace Crossing
                 // A second cycle starts at the receiving face. Its route
                 // can be longer than the opening worker's short first leg.
                 // Bound travel separately from the real extraction clock.
-                int Travel(int seat,int id)
-                {
-                    int speed=Actor(branch,seat,id).Speed;
-                    Require(speed>0,"Expected a mobile home hauler");
-                    return (RidgeHomestead.SearchReach*Duel.Rate+speed-1)/speed;
-                }
                 DuelView Drop(DuelView prior,int seat,int id,int seam,bool home,int cycle)
                 {
-                    int travel=Travel(seat,id);
+                    int travel=SupplyTravel(branch,seat,id);
                     Until(branch,travel+branch.Config.GatherTicks,()=>branch.HarvestSample(id).Cargo>0,
                         $"No load on seat {seat} haul {cycle}");
                     var carrier=Actor(branch,seat,id);
@@ -1335,6 +1446,7 @@ namespace Crossing
                 }
                 Order(branch,0,Maneuver.Gather,worker,node);
                 var first=Drop(initial,0,worker,node,true,1);
+                if(scan) firstDelivery=first.Tick;
                 Drop(first,0,worker,node,true,2);
                 Order(branch,0,Maneuver.Stop,worker);
                 var east=branch.View(1);
@@ -1364,6 +1476,7 @@ namespace Crossing
             Require(control.SequenceEqual(indexed) && scoped.Receivers>0 && scoped.Receivers<full.Receivers &&
                 scoped.Stands>0 && scoped.Stands<full.Stands,
                 "The producer selection changed recorded orders or retained the all-seat scan");
+            CheckSupplySettlement(RecordedMatch.Read(control),preDispatch,firstDelivery);
 
             // Compare the completed host cut with the actual, independently
             // decoded player inputs. These are also the fields returned by

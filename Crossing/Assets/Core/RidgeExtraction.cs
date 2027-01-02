@@ -376,7 +376,7 @@ namespace Crossing
             if(Distance2(u,door.X,door.Y)>1 || !CurrentPassages.Visible(door.X,door.Y,host.MapX,host.MapY))
             { HarvestReturn(u,true); return; }
             if(!AlignCollector(u,host.X-u.X,host.Y-u.Y)) return;
-            DeliverSeam(u);
+            if(!DeliverSeam(new SeamDelivery(Participants.Seat(u.Seat),u,host))) return;
             if(u.Kind==Hull.Sluice) u.FieldCharge=0;
             u.Standby=Standby.Ready;
             u.Slot=-1;

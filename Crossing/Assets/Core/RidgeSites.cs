@@ -421,6 +421,21 @@ namespace Crossing
         public (int X,int Y) Delivery(int slot,bool north) =>
             ToWorld(RidgeMap.Lane(slot,north),(north ? -1 : 1)*(LocalHalfY+ServiceOffset));
 
+        // The first rows are the side stands used when every lane is busy.
+        // A delivery coordinate is meaningful only on this oriented footprint.
+        internal const int ReceivingStands=Faces+2*SlotCount;
+        internal static int DeliveryIndex(int lane,bool north) => Faces+2*lane+(north ? 1 : 0);
+        internal int ReceivingIndex((int X,int Y) point)
+        {
+            for(int lane=0;lane<SlotCount;lane++)
+            {
+                if(Delivery(lane,true)==point) return DeliveryIndex(lane,true);
+                if(Delivery(lane,false)==point) return DeliveryIndex(lane,false);
+            }
+            for(int i=0;i<Faces;i++) if(Approach(i)==point) return i;
+            return -1;
+        }
+
         // Keep the original choices first. A partially obstructed frontage
         // can also have a usable interval between or beyond those samples.
         public IEnumerable<(int X,int Y)> WorkFrontage(RidgeMap map)
