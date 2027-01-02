@@ -1512,7 +1512,7 @@ def scenario_source_index():
     return index.read_bytes()
 
 
-def scenario_sources(ids=(), *, cases=None, fragment=None, source_index=None):
+def scenario_sources(ids=(), *, cases=None, fragment=None, source_index=None, situations=()):
     """Checkout inputs for recorded or survey-authored cases. Never collect neighbours."""
     from workspace import situation_id
 
@@ -1523,6 +1523,15 @@ def scenario_sources(ids=(), *, cases=None, fragment=None, source_index=None):
         # material. Other recordings in the checkout remain out of scope.
         groups = situation_bindings(cases, owners, fragment)
         ids = {key for selected in groups.values() for key in selected}
+        # RecordedCut reopens the same-named simulator journal and lineage
+        # during Load, including when a second selector uses the saved cut.
+        # Other author inputs remain scoped to explicit consumers.
+        for recipes in situations:
+            for recipe in recipes:
+                group = sources.get(recipe)
+                if (isinstance(group, dict) and group.keys() == {recipe} and
+                        group[recipe] in (["original.rcm", "source.json"], ["source.json", "original.rcm"])):
+                    ids.add(recipe)
     selected = set()
     for name in sorted(set(ids)):
         groups = sources.get(name, {})
@@ -2810,18 +2819,17 @@ def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None, s
     bundle = automatic(args)
     if case_uses_host(args, names, fragment) or bundle and allow_native:
         yield HOST
-    sources = ()
-    if suite == "SYNTHETIC_INPUT":
-        sources = tuple(scenario_sources([suite], source_index=source_index))
-    elif suite is not None or bundle:
-        # Select by the same catalogue keys as the runner. A new family
-        # must never need a second opt-in here for its authored inputs.
-        sources = tuple(scenario_sources(cases=args, fragment=fragment, source_index=source_index))
-    yield from sources
     if suite is not None or bundle:
         if catalogue is None:
             catalogue = situation_catalogue(runtime=True)
-        files = tuple(situation_files(situation_bindings(args, catalogue, fragment)))
+        bindings = situation_bindings(args, catalogue, fragment)
+        if suite == "SYNTHETIC_INPUT":
+            sources = tuple(scenario_sources([suite], source_index=source_index))
+        else:
+            sources = tuple(scenario_sources(cases=args, fragment=fragment, source_index=source_index,
+                                             situations=bindings.values()))
+        yield from sources
+        files = tuple(situation_files(bindings))
         verify_scout_geology(files, sources)
         yield from files
         # This ordinary control resolves its own member as a qualifying run does.

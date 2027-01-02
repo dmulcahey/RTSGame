@@ -555,6 +555,18 @@ class Batches(unittest.TestCase):
                 scenario.comparison_inputs(comparison)
             self.scenario_sources({"alpha": {"alpha": ["original.rcm", "original.json", "source.json"]}})
             self.assertEqual(set(scenario.runtime_files(args, self.names, False, job)), set(selected))
+            # A RecordedCut has an exact replay pair. A second consumer
+            # without its own author association still requires both files.
+            (source / "original.json").unlink()
+            self.scenario_sources({"alpha": {"alpha": ["original.rcm", "source.json"]}})
+            self.assertEqual(set(scenario.runtime_files(args, self.names, False, job)),
+                             {*selected, *source.iterdir()})
+            (source / "source.json").unlink()
+            with self.assertRaisesRegex(ValueError, "author source"):
+                list(scenario.runtime_files(args, self.names, False, job))
+            (source / "source.json").write_bytes(b"binding")
+            (source / "original.json").write_bytes(b"opening")
+            self.scenario_sources({"alpha": {"alpha": ["original.rcm", "original.json", "source.json"]}})
             (source / "extra").write_bytes(b"discard")
             with self.assertRaisesRegex(ValueError, "author source"):
                 scenario.comparison_inputs(comparison)

@@ -687,6 +687,11 @@
     "RIDGE_ROLES.DuelChecks.BayTraffic.Procession.1": [
       "bay-traffic-1-procession"
     ],
+    "RIDGE_ROLES.DuelChecks.DecisionOrder": [
+      "bridge-navigation-paid-0",
+      "bridge-navigation-paid-1",
+      "bridge-access-incomplete"
+    ],
     "RIDGE_ROLES.DuelChecks.BridgeNavigationDetachedDetour": [
       "bridge-navigation-detached-detour"
     ],
