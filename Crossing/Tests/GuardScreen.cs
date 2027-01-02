@@ -33,7 +33,7 @@ namespace Crossing
                 (1,FirePolicy.ArmedOnly) => "run-screen-1-armedonly",
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
-            var (d,values)=Scenario.Situation.LoadTimeline<RunScreenOutputs>(__preparedRecipe);
+            var (d,values)=Scenario.Situation.LoadTimeline<RunScreenOutputs>(__preparedRecipe,startGameplay:false);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var dir=values.Dir;
             var other=values.Other;
@@ -43,6 +43,9 @@ namespace Crossing
             int heavy = FieldDeckActor(d,other,Hull.Heavy,span,6000*dir);
             var guns = new[] { -1800, 1800 }.Select(y =>
                 FieldDeckActor(d,seat,Hull.Patrol,span,-1500*dir,y)).ToArray();
+            string policy=stance==FirePolicy.Hold ? "hold" : "armed-only";
+            string predicate=$"GuardScreen/screen-{policy}/seat-{seat}";
+            using var live=Scenario.TimedGameplay(d,predicate);
             foreach (int id in guns)
             {
                 Order(d, seat, Maneuver.Escort, id, load);
@@ -90,8 +93,7 @@ namespace Crossing
             }
             var worker=d.View(seat).Units.Find(unit=>unit.Id==load);
             var raider=d.View(other).Units.Find(unit=>unit.Id==heavy);
-            string policy=stance==FirePolicy.Hold ? "hold" : "armed-only";
-            Scenario.ObserveOutcome($"GuardScreen/screen-{policy}/seat-{seat}",new {
+            Scenario.ObserveOutcome(predicate,new {
                 Seat=seat,Tick=d.Tick,Stance=stance.ToString(),
                 WorkerHealth=worker?.Health ?? 0,WorkerCargo=worker?.Cargo ?? 0,HeavyHealth=raider?.Health ?? 0,
                 EscortCount=guns.Count(id=>Actor(d,seat,id).EscortId==load)
@@ -106,6 +108,8 @@ namespace Crossing
                 { (Hull.Patrol,-4500*dir,0), (Hull.Heavy,4000*dir,0) },rules,solo:true);
             int g = FieldDeckActor(d,seat,Hull.Patrol,span,-4500*dir);
             int h = FieldDeckActor(d,other,Hull.Heavy,span,4000*dir);
+            string predicate=$"GuardScreen/CounterVolley/seat-{seat}";
+            using var live=Scenario.TimedGameplay(d,predicate);
             Order(d, seat, Maneuver.Stance, g, (int)FirePolicy.Free);
             Order(d, other, Maneuver.Stance, h, (int)FirePolicy.Free);
             d.Step();
@@ -146,7 +150,7 @@ namespace Crossing
             d.Step();
             Require(Actor(d,other,h).Health==156 && CompleteGuardStrike(d,seat,g,h).Damage==15 &&
                 Actor(d,other,h).Health==141, "Next guard interval ignored rate");
-            Scenario.ObserveOutcome($"GuardScreen/CounterVolley/seat-{seat}",new {
+            Scenario.ObserveOutcome(predicate,new {
                 Seat=seat,Tick=d.Tick,InitialImpact=first.Damage,RetunedImpact=second.Damage,
                 HeavyHealth=Actor(d,other,h).Health
             },"RIDGE_SCENARIOS.DuelChecks.GuardScreen");
@@ -177,6 +181,8 @@ namespace Crossing
             // The raid needs a working depot and a clear approach. A
             // surveyed HQ has no guaranteed development flank.
             var lot=LotPoint(d,other,worker,Hull.Depot,0,suitable:Usable);
+            string predicate=$"GuardScreen/DepotRaid/seat-{seat}";
+            using var live=Scenario.TimedGameplay(d,predicate);
             Order(d,other,Maneuver.PlaceDepot,worker,lot.X,lot.Y);
             var build=Actor(d,other,worker);
             Require(build.Placement && !build.RouteHeld && build.PaidAlloy==cfg.Price(Hull.Depot) &&
@@ -209,7 +215,7 @@ namespace Crossing
             d.Step();
             Require(Hp()==depot.Health-1 && CompleteGuardStrike(d,seat,gun,depot.Id).Damage==8 &&
                 Hp() == depot.Health-9, "Next depot strike ignored building-specific terms");
-            Scenario.ObserveOutcome($"GuardScreen/DepotRaid/seat-{seat}",new {
+            Scenario.ObserveOutcome(predicate,new {
                 Seat=seat,Tick=d.Tick,build.PaidAlloy,Price=cfg.Price(Hull.Depot),depot.BuildTicks,
                 InitialHealth=depot.Health,RemainingHealth=Hp()
             },"RIDGE_SCENARIOS.DuelChecks.GuardScreen");

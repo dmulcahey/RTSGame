@@ -35,6 +35,7 @@ from feature_evidence import (FOCUS_OPENING_ASSERTIONS, SELECTED_CROSSING, CROSS
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
                               RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, BEACH_CONVOY, FREIGHT_TICKET, CARRYING_ROOT,
+                              DOCK_ORDERS, DOCK_AT_READY, GUARD_SCREEN_CASE, interval_orders,
                               FOCUS_SUPPLY_SPANS, FOCUS_SUPPLY_COUPLED, FOCUS_SUPPLY_SHORT,
                               FOCUS_ENGINEERING_SPANS, FOCUS_ENGINEERING_COUPLED, FOCUS_COLLAPSE,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
@@ -426,12 +427,12 @@ for _selector, _names in CONTROL_COUPLED.items():
         workspace.require(_selector not in _probes, f"Duplicate observed owner for {_selector}")
         _probes[_selector] = _names
 
-# These tickets still require the full child assertion stream. Each
-# predicate additionally owns exactly one independently timed match.
+# Every child must be observed. Only independent, advancing matches
+# own a clock. Orders at the ready cursor remain coupled assertions.
 WORLD_INTERVALS = {
-    selector: {(root, name): (name,) for name in names}
+    selector: {(root, name): (name,) for name in names if name not in DOCK_AT_READY}
     for root, probes in COUPLED_PROBES.items() for selector, names in probes.items()
-    if selector in (BEACH_CONVOY, FREIGHT_TICKET)
+    if selector in (BEACH_CONVOY, FREIGHT_TICKET, DOCK_ORDERS, GUARD_SCREEN_CASE)
 }
 
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
@@ -1117,9 +1118,12 @@ def reviewed_gameplay(catalogue, admissions):
                               and children.isdisjoint(multiple),
                               f"Changed observed probe bindings for {ticket}")
             if ticket in WORLD_INTERVALS:
-                workspace.require(WORLD_INTERVALS[ticket].keys() == children,
+                timed = WORLD_INTERVALS[ticket].keys()
+                direct = {(owner, name) for name in DOCK_AT_READY} if ticket == DOCK_ORDERS else set()
+                workspace.require(timed == children - direct and direct <= children,
                                   f"Changed original world intervals for {ticket}")
-                bindings.update(dict.fromkeys(children, ticket))
+                bindings.update(dict.fromkeys(timed, ticket))
+                coupled.update(dict.fromkeys(direct, ticket))
             else:
                 coupled.update(dict.fromkeys(children, ticket))
     bound = bindings.keys() | multiple.keys()
@@ -2217,10 +2221,9 @@ def verify_partition_transitions(selector, owners, by_name):
     if selector in WORLD_INTERVALS:
         workspace.require(owners == WORLD_INTERVALS[selector], f"Changed world interval ownership for {selector}")
         for name, span in by_name.items():
-            if selector == BEACH_CONVOY:
-                require_span(span, minimum=31, accepted=16, rejected=3)
-            else:
-                require_span(span, minimum=60, accepted=8 if name.endswith("/return") else 5, rejected=3)
+            accepted, rejected = interval_orders(selector, name)
+            minimum = {BEACH_CONVOY: 31, FREIGHT_TICKET: 60}.get(selector, 1)
+            require_span(span, minimum=minimum, accepted=accepted, rejected=rejected)
         return
     if selector in SITING_SPANS:
         for name, span in by_name.items():
@@ -2610,7 +2613,7 @@ def account_gameplay_timing(reviewed, managed_execution):
         if eligible and bound and not shared and not standing_direct and not unavailable:
             routes["ownedSpans" if selector in partitions else "individual"] += 1
         if selector in WORLD_INTERVALS and result and result["status"] == "passed":
-            workspace.require(result.get("verifiedChildren") == [name for _, name in WORLD_INTERVALS[selector]],
+            workspace.require(result.get("verifiedChildren") == list(COUPLED_PROBES[case["root"]][selector]),
                               f"Missing verified world observations for {selector}")
         if not bound:
             disposition = "unbound"
@@ -2919,6 +2922,26 @@ def reviewed_probe_owners(review, owner_by_root):
     return owners
 
 
+def bind_case_execution(cases, verified_whole, managed_execution):
+    """Assign the provider verdict before considering timing eligibility."""
+    for case in cases:
+        selector = case["selector"]
+        members = case.get("selectors", ())
+        case["execution"] = "not-selected" if selector or members else "unbound"
+        if selector in verified_whole:
+            case["execution"] = "passed"
+        elif (selector or members) and managed_execution is not None:
+            provider = case.get("executionRoot", case["root"]).split("/")[1]
+            if provider in managed_execution:
+                outcomes = managed_execution[provider]["cases"]
+                if members:
+                    states = {outcomes.get(member, {}).get("status") for member in members}
+                    case["execution"] = ("passed" if states == {"passed"} else
+                                         "reused" if states <= {"passed", "reused"} and "reused" in states else "incomplete")
+                else:
+                    case["execution"] = outcomes[selector]["status"]
+
+
 def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None, reviewed=None):
     """Only join routes to providers that completed in this invocation."""
     if managed_execution is not None:
@@ -3153,22 +3176,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
             verified_whole.add(provider)
     if reviewed is not None:
         reports = (reviewed, reviewed["supplemental"]) if "supplemental" in reviewed else (reviewed,)
-        for case in (case for report in reports for case in report["caseBindings"]):
-            selector = case["selector"]
-            members = case.get("selectors", ())
-            case["execution"] = "not-selected" if selector or members else "unbound"
-            if selector in verified_whole:
-                case["execution"] = "passed"
-            elif (selector or members) and managed_execution is not None:
-                provider = case.get("executionRoot", case["root"]).split("/")[1]
-                if provider in managed_execution:
-                    outcomes = managed_execution[provider]["cases"]
-                    if members:
-                        states = {outcomes.get(member, {}).get("status") for member in members}
-                        case["execution"] = ("passed" if states == {"passed"} else
-                                             "reused" if states <= {"passed", "reused"} and "reused" in states else "incomplete")
-                    else:
-                        case["execution"] = outcomes[selector]["status"]
+        for report in reports:
+            bind_case_execution(report["caseBindings"], verified_whole, managed_execution)
         if "dispatchCoverage" in reviewed:
             settle_original_roots(reviewed["dispatchCoverage"], catalogue)
         account_gameplay_timing(reviewed, managed_execution or {})

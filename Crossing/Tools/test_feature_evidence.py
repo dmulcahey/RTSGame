@@ -283,6 +283,37 @@ class FeatureEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "executable result"):
             evidence.verify_observations(selector, rows, dict(result, CaseId="ESTUARY.DuelChecks.BeachConvoy"))
 
+    def test_docks_require_eight_observations_and_six_advancing_worlds(self):
+        selector = "ESTUARY.DuelChecks.DockOrders"
+        rows, spans = [], []
+        for side in ("Custodians", "FarShore"):
+            name = "dock/occupied-" + ("custodians" if side == "Custodians" else "far-shore")
+            rows.append((name, dict(SurveyStamp=91, MapSpan=0, Seat=0, Faction=side, Tick=181,
+                                    Dock=20, Ship=7, ClearedMouth=True)))
+            spans.append(dict(Name=name, LiveTicks=180, LiveUs=500, HeldSteps=0, ActorRows=710,
+                              AcceptedOrders=8, RejectedOrders=1))
+        for width, size in (("wide", 0), ("compact", 40000)):
+            for seat in (0, 1):
+                survey = dict(SurveyStamp=92, MapSpan=size, Seat=seat)
+                if (width == "compact") == (seat == 0):
+                    rows.append((f"dock/parallel-production/{width[0].upper()}-seat-{seat}",
+                                 dict(survey, Tick=1, FirstDock=2, SecondDock=8, Paid=190, Orders=2)))
+                name = f"dock/{width}-seat-{seat}"
+                rows.append((name, dict(survey, Tick=201, Dock=5, Winner=1-seat, Stock=870,
+                                        Ferries=1, DockHealth=40)))
+                spans.append(dict(Name=name, LiveTicks=200, LiveUs=500, HeldSteps=0, ActorRows=620,
+                                  AcceptedOrders=15, RejectedOrders=8))
+        result = dict(CaseId=selector, Passed=True, Complete=True, SpanCount=6, LiveTicks=1160, Spans=spans)
+        self.assertEqual(evidence.verify_observations(selector, rows, result)["children"],
+                         [name for name, _ in rows])
+        for wrong in (rows[:3] + rows[4:], rows[:3] + [(rows[3][0], dict(rows[3][1], Tick=2))] + rows[4:]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, wrong, result)
+        for bad in ([dict(spans[0], Name=rows[3][0]), *spans[1:]], spans[:-1], spans[::-1],
+                    [dict(spans[0], LiveTicks=179), dict(spans[1], LiveTicks=181), *spans[2:]]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, rows, dict(result, Spans=bad))
+
     def test_independent_worlds_require_their_own_ticks_and_orders(self):
         for convoy in (False, True):
             rows, spans = [], []
@@ -1092,6 +1123,16 @@ class RidgeFocusEvidence(unittest.TestCase):
                     [observations[1], observations[0], *observations[2:]]):
             with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted observations"):
                 evidence.verify_observations(selector, bad, result)
+        spans = [dict(Name=name, LiveTicks=340, LiveUs=100_000, HeldSteps=0, ActorRows=3400,
+                      AcceptedOrders=orders, RejectedOrders=0)
+                 for (name, _), orders in zip(observations, (5, 6, 9, 3) * 2, strict=True)]
+        metric = dict(result, Complete=True, SpanCount=8, LiveTicks=2720, Spans=spans)
+        self.assertEqual(evidence.verify_observations(selector, observations, metric)["children"],
+                         [name for name, _ in observations])
+        for bad in ([dict(spans[0], LiveTicks=341), dict(spans[1], LiveTicks=339), *spans[2:]],
+                    spans[::-1], spans[:-1], [dict(spans[0], AcceptedOrders=6), *spans[1:]]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, observations, dict(metric, Spans=bad))
         for index, field, changed in ((0, "Seat", 1), (1, "WorkerCargo", 0), (2, "RetunedImpact", 9),
                                       (3, "PaidAlloy", 201), (7, "RemainingHealth", 299)):
             with self.subTest(field=field):

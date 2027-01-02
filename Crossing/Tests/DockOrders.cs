@@ -218,6 +218,8 @@ namespace Crossing
                 var d=Scenario.Open(Arena.Ridge,side,RidgeSeats.OtherFaction(side),cfg,false,survey);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Dock readiness");
                 d.Step();
+                string outcome=$"dock/occupied-{(side==Side.Custodians ? "custodians" : "far-shore")}";
+                using var gameplay=Scenario.TimedGameplay(d,outcome,casePrefix: "ESTUARY.DuelChecks.DockOrders");
                 var v=d.View(seat);
                 var hand=Own(d,seat,Hull.Worker);
                 var map=v.Layout;
@@ -293,7 +295,7 @@ namespace Crossing
                     crew=Actor(d,seat,hand.Id);
                     Require(mouth && Math.Abs(p.Across(ship.X,ship.Y))>=p.Marine.HullRadius &&
                         wall.Distance(crew.X,crew.Y)>wall.LocalHalfX,"Dock trapped builder or departure");
-                    Scenario.ObserveOutcome($"dock/occupied-{(side==Side.Custodians ? "custodians" : "far-shore")}",
+                    Scenario.ObserveOutcome(outcome,
                         new { Seat=seat, map.SurveyStamp, MapSpan=map.Span, Faction=v.Own.ToString(), d.Tick,
                              Dock=Kind(Hull.Dock)!.Id, Ship=ship.Id, ClearedMouth=mouth }, casePrefix: "ESTUARY.");
                     Console.WriteLine($"PASS {map.Code} {side} rejected cliff, paid dock {p.X}/{p.Y}/{p.Heading}, " +
@@ -332,6 +334,8 @@ namespace Crossing
                 // reservations, payments and deployment use normal orders.
                 d.StageReach(worker,walk);
                 d.StageReach(obstruction,plug);
+                string outcome=$"dock/{(compact ? "compact" : "wide")}-seat-{seat}";
+                using var gameplay=Scenario.TimedGameplay(d,outcome,casePrefix: "ESTUARY.DuelChecks.DockOrders");
                 var hidden=SeatPacket(d.View(1-seat));
                 var bad=s.At(1);
                 Require(!d.Apply(seat,new Directive(Maneuver.PlaceDock,worker,bad.X,bad.Y,s.Heading)) &&
@@ -422,7 +426,7 @@ namespace Crossing
                 d.StrikeSite(hq);
                 d.Step();
                 Require(d.Winner==1-seat && Actor(d,seat,id).Health>0,"A dock alone prevented defeat");
-                Scenario.ObserveOutcome($"dock/{(compact ? "compact" : "wide")}-seat-{seat}",
+                Scenario.ObserveOutcome(outcome,
                     new { Seat=seat, opening.Layout.SurveyStamp, MapSpan=opening.Layout.Span, Dock=id, d.Tick, d.Winner, clear.Stock,
                          Ferries=clear.Units.Count(c=>c.Kind==Hull.Ferry), DockHealth=Actor(d,seat,id).Health }, casePrefix: "ESTUARY.");
                 Console.WriteLine($"PASS {opening.Layout.Code} seat {seat} dock {s.X}/{s.Y} escrow, blocked dry face, resume, launch, paid blockage, exact rally and land loss");

@@ -811,6 +811,26 @@ ESTUARY_COUPLED = {f"ESTUARY.DuelChecks.{owner}": predicates for owner, predicat
 
 
 BEACH_CONVOY = "ESTUARY.DuelChecks.BeachConvoy"
+DOCK_ORDERS = "ESTUARY.DuelChecks.DockOrders"
+# These submit at the setup cursor. Both remain required observations.
+DOCK_AT_READY = frozenset(name for name in ESTUARY_COUPLED[DOCK_ORDERS]
+                          if name.startswith("dock/parallel-production/"))
+
+
+def interval_orders(selector, name):
+    """Independent order counts for one advancing match, including refusals."""
+    if selector == BEACH_CONVOY:
+        return 16, 3
+    if selector == FREIGHT_TICKET:
+        return (8 if name.endswith("/return") else 5), 3
+    if selector == DOCK_ORDERS and name not in DOCK_AT_READY:
+        return (8, 1) if name.startswith("dock/occupied-") else (15, 8)
+    if selector == GUARD_SCREEN_CASE:
+        # Two escort/stance pairs and the attack. ArmedOnly also retargets.
+        # The two volleys include the live changes to the rules.
+        return {"screen-hold": 5, "screen-armed-only": 6,
+                "CounterVolley": 9, "DepotRaid": 3}[name.split("/")[1]], 0
+    raise ValueError(f"Missing live orders for {selector}/{name}")
 
 
 def verify_branch_intervals(selector, result, intervals):
@@ -818,9 +838,10 @@ def verify_branch_intervals(selector, result, intervals):
     # A successful aggregate cannot transfer its clock to a sibling.
     spans = result.get("Spans", ())
     require(result.get("Complete") is True and result.get("SpanCount") == len(spans) == len(intervals)
-            and result.get("LiveTicks") == sum(ticks for _, ticks, _, _ in intervals),
+            and result.get("LiveTicks") == sum(ticks for _, ticks in intervals),
             f"Missing world intervals for {selector}")
-    for span, (name, ticks, accepted, refused) in zip(spans, intervals, strict=True):
+    for span, (name, ticks) in zip(spans, intervals, strict=True):
+        accepted, refused = interval_orders(selector, name)
         require(ticks > 0, f"Missing transition for {name}")
         verify_probe_facts(span, name, Name=name, LiveTicks=ticks, LiveUs=positive_int,
                            HeldSteps=0, ActorRows=positive_int, AcceptedOrders=accepted, RejectedOrders=refused)
@@ -888,7 +909,7 @@ def verify_estuary_outcomes(selector, observations, result):
                 check(Seat=0, Faction=faction, Tick=p, Dock=p, Ship=p, ClearedMouth=True)
                 require(row["Dock"] != row["Ship"], "Dock and its launched vessel share an ID")
             elif probe == "parallel-production":
-                check(Seat=seat, FirstDock=p, SecondDock=p, Tick=p, Paid=190, Orders=2)
+                check(Seat=seat, FirstDock=p, SecondDock=p, Tick=1, Paid=190, Orders=2)
                 require(row["FirstDock"] != row["SecondDock"], "Parallel production used one berth")
             else:
                 check(Seat=seat, Dock=p, Tick=p, Winner=1-seat, Stock=870, Ferries=1, DockHealth=p)
@@ -923,10 +944,14 @@ def verify_estuary_outcomes(selector, observations, result):
             check(Seat=seat, Builder=p, Node=n, Ferry=p, Patrol=p, Tick=p, Resident=True, LandOrders=p)
             require(len({row["Builder"], row["Ferry"], row["Patrol"]}) == 3,
                     "Coastal decision chain substituted an actor")
+    if selector == DOCK_ORDERS and result.get("Complete") is True:
+        # The occupied and contested matches step once for readiness.
+        verify_branch_intervals(selector, result, [(name, row["Tick"] - 1)
+                                                   for name, row in observations if name not in DOCK_AT_READY])
     if selector == BEACH_CONVOY and result.get("Complete") is True:
         # Each saved ready-at-zero world runs one more second at 30 Hz
         # after the first payment to detect any duplicate credit.
-        verify_branch_intervals(selector, result, [(name, row["PaidTick"] + 30, 16, 3)
+        verify_branch_intervals(selector, result, [(name, row["PaidTick"] + 30)
                                                    for name, row in observations])
     return dict(children=list(names))
 
@@ -3285,7 +3310,7 @@ def verify_control_members(selector, observations, metric):
                  or (case == selector and metric.get("Complete") is False and not metric.get("Spans"))), reason)
     if selector == FREIGHT_TICKET and metric["Complete"]:
         verify_branch_intervals(selector, metric, [
-            (name, row["Tick"] - row["Started"], 8 if row["Returning"] else 5, 3)
+            (name, row["Tick"] - row["Started"])
             for name, row in observations])
     if selector == SPECIALIST_BRIDGES:
         expected_ticks = []
@@ -3358,6 +3383,8 @@ def verify_ridge_focus_coupled(selector, observations, result):
                                RemainingHealth=positive_int)
             require(raid["PaidAlloy"] == raid["Price"] and raid["RemainingHealth"] == raid["InitialHealth"] - 9,
                     f"Changed paid depot or two-impact damage for seat {seat}")
+        if result.get("Complete") is True:
+            verify_branch_intervals(selector, result, [(name, row["Tick"]) for name, row in observations])
     else:
         for seat, row in enumerate(rows):
             verify_probe_facts(row, selector, Seat=seat, Tick=positive_int, DonorId=positive_int,
