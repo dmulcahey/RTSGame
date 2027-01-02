@@ -20,8 +20,13 @@ namespace Crossing
         internal static TimingExclusion TimingVerification() => new(timingCase.Value, null);
         internal static TimingFixtureScope TimingFixture(Duel game) => new(timingCase.Value, game);
         internal static void TimingAuthority(Duel game) => timingCase.Value?.BeforeAuthority(game);
-        internal static void TimingStep(Duel game, int before, int actorRows) =>
+        internal static void TimingStep(Duel game, int before, int actorRows)
+        {
             timingCase.Value?.Step(game, before, actorRows);
+#if CROSSING_PROBE
+            if (game.Tick > before) global::Crossing.Probe.ControlStep(game);
+#endif
+        }
         internal static void TimingOrder(Duel game, bool accepted) => timingCase.Value?.Order(game, accepted);
 
         // Only the running case supplies identity. Durable observations are separate

@@ -214,7 +214,7 @@ def observe(process, out, timeout, limit, report, *, controls=False):
     heartbeat = out / "heartbeat.json"
     counter = out / "progress.bin"
     verification = out / "verification.json"
-    completed = 0
+    completed = stepped = 0
     verified, sealed = 0, None
     while True:
         code = process.poll()
@@ -232,11 +232,14 @@ def observe(process, out, timeout, limit, report, *, controls=False):
             # heartbeat alone must never postpone the no-progress deadline.
             if controls:
                 done = beat.get("completed")
-                if current != 0 or type(done) is not int or done < completed:
+                steps = beat.get("stepped")
+                if (current != 0 or type(done) is not int or done < completed or
+                        type(steps) is not int or steps < stepped):
                     raise ValueError("Invalid diagnostic control progress")
-                if done > completed:
-                    completed, advanced = done, now
-                report["completedControls"] = completed
+                if done > completed or steps > stepped:
+                    completed, stepped, advanced = done, steps, now
+                    report["lastAdvanceSeconds"] = now - started
+                report.update(completedControls=completed, controlSteps=stepped)
         # Core updates this counter each step. Its 250 ms heartbeat can lag
         # behind it. Routes seal their final tick before history verification.
         current = progress_tick(counter, initializing=last_counter < 0 and code is None)
@@ -377,6 +380,18 @@ def repeat_origin(folder, manifest, worker_hashes, args, *, comparison=False):
     return key
 
 
+def control_inputs():
+    # Probe.Controls calls the registered TerminalVolley case. Bind its actual
+    # files to replay identity before spending time on the preceding controls.
+    import scenario
+    case = "RIDGE_ROLES.DuelChecks.Endings.TerminalVolley"
+    recipes = scenario.situation_catalogue().get(case)
+    if not recipes:
+        raise ValueError("Missing TerminalVolley diagnostic control binding")
+    return {path.relative_to(scenario.PROJECT).as_posix(): scenario.digest(path)
+            for path in scenario.situation_files({case: recipes})}
+
+
 def supervise(worker, out, manifest, origin=None):
     report = dict(status="invalid", kind="recorder-error", tick=None, phase="startup", exitCode=None)
     log = bytearray()
@@ -389,12 +404,16 @@ def supervise(worker, out, manifest, origin=None):
         env.pop("CROSSING_PROBE_ORIGIN", None)
         if origin is not None:
             env["CROSSING_PROBE_ORIGIN"] = origin
-        with owned([*launch, "--out", str(out), *manifest["args"]], env=env,
+        controls = manifest["args"] == ["--controls", "1"]
+        # The benchmark wrapper starts in benchmark/. Use the ordinary scenario
+        # root for controls, leaving host and incident launch paths unchanged.
+        cwd = Path(__file__).resolve().parents[1] if controls else None
+        with owned([*launch, "--out", str(out), *manifest["args"]], cwd=cwd, env=env,
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             reader = threading.Thread(target=log_tail, args=(proc.stdout, log), daemon=True)
             reader.start()
             observe(proc, out, manifest["timeout"], manifest["limit"], report,
-                    controls=manifest["args"] == ["--controls", "1"])
+                    controls=controls)
         report["exitCode"] = proc.returncode
         reader.join(timeout=1)
         if report["status"] == "incident":
@@ -448,6 +467,8 @@ def run_case(opts, args, source, original, compare_from=None):
     worker = opts.worker.resolve(strict=True)
     out = opts.out.resolve()
     hashes = identity(worker)
+    if args == ["--controls", "1"]:
+        hashes.update(control_inputs())
     origin = None
     if opts.replay:
         if compare_from is not None:

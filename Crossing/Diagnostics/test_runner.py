@@ -101,8 +101,18 @@ class WatchdogTests(unittest.TestCase):
         return report
 
     def test_batch_controls_advance_only_on_completion(self):
+        import scenario
+        inputs = runner.control_inputs()
+        self.assertTrue(any(key.endswith("/original.rcm") for key in inputs))
+        with patch.object(scenario, "situation_catalogue", return_value={}):
+            with self.assertRaisesRegex(ValueError, "TerminalVolley"):
+                runner.control_inputs()
+        with patch.object(scenario, "situation_catalogue", return_value=scenario.situation_catalogue()), \
+                patch.object(scenario, "PROJECT", self.root):
+            with self.assertRaisesRegex(ValueError, "Missing or linked case directory"):
+                runner.control_inputs()
         def beats(values):
-            return [dict(tick=0, phase=str(i), completed=v) for i, v in enumerate(values)]
+            return [dict(tick=0, phase=str(i), completed=v, stepped=0) for i, v in enumerate(values)]
 
         trace = beats([0, 0, 0, 1, 1, 1, 1, 1, 1])
         report = self.observe_samples([None]*len(trace), trace, controls=True)
@@ -110,9 +120,19 @@ class WatchdogTests(unittest.TestCase):
         self.assertGreater(report["seconds"], .1)
         ordinary = self.observe_samples([None]*len(trace), trace)
         self.assertEqual((ordinary["kind"], ordinary["seconds"]), ("no-progress", .1))
-        for invalid in (False, None, 0):
-            with self.assertRaisesRegex(ValueError, "control progress"):
-                self.observe_samples([None]*2, beats([1, invalid]), controls=True)
+        # Multiple real steps can finish while the same check remains open.
+        streamed = [dict(tick=0, phase="WatchParity", completed=12, stepped=n)
+                    for n in (0, 1, 2, 2, 3, 3, 3, 3, 3, 3)]
+        held = self.observe_samples([None]*len(streamed), streamed, controls=True)
+        self.assertEqual((held["kind"], held["tick"], held["controlSteps"]), ("no-progress", 0, 3))
+        self.assertEqual(held["lastAdvanceSeconds"], .1)
+        self.assertGreaterEqual(held["seconds"] - held["lastAdvanceSeconds"], .1)
+        for field in ("completed", "stepped"):
+            for invalid in (False, None, 0):
+                bad = [dict(row) for row in streamed[1:3]]
+                bad[1][field] = invalid
+                with self.assertRaisesRegex(ValueError, "control progress"):
+                    self.observe_samples([None]*2, bad, controls=True)
 
     def test_progress_between_heartbeats(self):
         result = self.observe_samples([None, b"", 1, 2, 4, 5, 6, 30], [0, 0, 0, 0, 0, 1, 1, 1])

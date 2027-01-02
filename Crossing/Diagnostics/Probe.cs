@@ -65,6 +65,28 @@ namespace Crossing
             File.Move(PathOf("progress.tmp"), PathOf("progress.bin"));
             Beat(tick, "route-verification");
         }
+        // Control scenarios can run several matches or restore a prefix.
+        // Count only completed steps, independently of any match cursor.
+        private static string? controlPhase;
+        private static int completedControls;
+        private static long stepped;
+        private static ScenarioRecent? controlRecent;
+        internal static void ControlStep(Duel game)
+        {
+            if (controlPhase == null) return;
+            ++stepped;
+            // Keep the last settled game tick and disclosed events, even when
+            // the owning control is interrupted before its recorder closes.
+            (controlRecent ??= new ScenarioRecent(PathOf("controls"))).Observe(game);
+            if (clock.ElapsedMilliseconds - lastBeat >= 250) ControlBeat();
+        }
+
+        private static void ControlBeat()
+        {
+            Write("heartbeat.json", new { tick = 0, phase = controlPhase, completed = completedControls, stepped });
+            lastBeat = clock.ElapsedMilliseconds;
+        }
+
         internal static void Beat(int tick,string phase)
         {
             Write("heartbeat.json",new {tick,phase});
@@ -325,16 +347,14 @@ namespace Crossing
             {
                 if (controls != "1" || flags.Count != 0) throw new ArgumentException("Invalid diagnostic controls");
                 string reproduce = ProbeHistory.Reproduce(args, folder);
-                // This is a sequence of independent checks, not one match.
-                // Publish progress only when the preceding check has returned.
-                int completed = 0;
+                clock.Restart();
                 void Check(Action control, bool record = false)
                 {
-                    string phase = control.Method.Name;
-                    Write("heartbeat.json", new { tick = 0, phase, completed });
-                    if (record) Scenario.Run(phase, control, reproduce, silent:true);
+                    controlPhase = control.Method.Name;
+                    ControlBeat();
+                    if (record) Scenario.Run(controlPhase, control, reproduce, silent:true);
                     else control();
-                    ++completed;
+                    ++completedControls;
                 }
                 Check(DuelChecks.ProjectionChecks);
                 DuelChecks.DigestChecks(control => Check(control));
@@ -343,6 +363,8 @@ namespace Crossing
                 Check(DuelChecks.WatchPressure, record:true);
                 Check(DuelChecks.EventWindows, record:true);
                 Check(DuelChecks.TerminalVolley, record:true);
+                ControlBeat();
+                controlPhase = null;
                 Write("result.json",new {status="passed",kind="controls",tick=0,winner=-1,stateHash="controls",detail="controls"});
                 return 0;
             }
