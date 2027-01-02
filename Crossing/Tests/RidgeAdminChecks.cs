@@ -9,6 +9,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private const string RidgeAdminTicket = "ESTUARY.DuelChecks.RidgeAdminV2";
+
         internal static void RidgeAdminV2()
         {
             RoleBindings();
@@ -18,6 +20,8 @@ namespace Crossing
             EstuarySettings();
             RidgePaidWork();
             RidgeActiveTimers();
+            RidgeDepotTimer();
+            Console.WriteLine("PASS Ridge extraction, carried yield and active construction across live edits");
             RidgeLastLoads();
             RidgeSightAndFire();
             Scenario.Probe(RidgeDeckSightAndFire);
@@ -309,6 +313,10 @@ namespace Crossing
             Adjust(solo, index, openingLimit);
             Require(solo.Tick == tick && solo.ConfigRevision == 3 && solo.View(0).Config.Equals(RidgeConfig.Standard) &&
                 pvp.ConfigRevision == 0 && pvp.View(1).Config.OuterLimit == openingLimit, "Bridge limit reset or isolation");
+            Scenario.ObserveOutcome("RidgeOuterEdits/paired-vs-local", new {
+                SoloRevision=solo.ConfigRevision, PairedRevision=pvp.ConfigRevision, solo.Tick,
+                SoloLimit=solo.Config.OuterLimit, PairedLimit=pvp.Config.OuterLimit
+            }, RidgeAdminTicket);
             Console.WriteLine("PASS outer limit reduced live, raised to the supported maximum and reset while paused");
         }
 
@@ -328,6 +336,9 @@ namespace Crossing
                 (49, 60), (50, 300), (51, 90), (53, 19), (73, 1200), (74, 340), (75, 1400), (76, 480), (80, 0), (97, 0));
             var d = DeployedMatch(setup, solo: true);
             var hq = Own(d, 0, Hull.Base);
+            string predicate=nameof(RidgePaidWork);
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate,RidgeAdminTicket);
             Order(d, 0, Maneuver.Train, hq.Id, (int)Hull.Heavy);
             Order(d, 0, Maneuver.Train, hq.Id, (int)Hull.Patrol);
             var third = new Directive(Maneuver.Train, hq.Id, (int)Hull.Worker);
@@ -394,6 +405,9 @@ namespace Crossing
             Require(!d.Apply(0, third) && worker.Queued == 1 && worker.QueueTicks == 60 &&
                 worker.PaidAlloy == 80 && d.View(0).Stock == 570 && d.View(0).Rare == 61,
                 "Cap reservation or new price ignored");
+            Scenario.ObserveOutcome(predicate,new {
+                Started=began, Ended=d.Tick, Producer=hq.Id, worker.Queued, worker.QueueTicks, worker.PaidAlloy, Stock=d.View(0).Stock, Rare=d.View(0).Rare
+            },RidgeAdminTicket);
             Console.WriteLine("PASS Ridge deposit budgets, paused AI, paid queue, new rates and custom capacity");
         }
 
@@ -459,6 +473,9 @@ namespace Crossing
                     return false;
                 },expected);
             }
+            string predicate=nameof(RidgeActiveTimers);
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate,RidgeAdminTicket);
             Order(d, 0, Maneuver.Gather, worker, node);
             Await(HomeTravel()+d.Config.GatherTicks, hand=>hand.WorkTicks==1, "No final tick of first extraction");
             var first = Actor(d, 0, worker);
@@ -504,9 +521,11 @@ namespace Crossing
             var final = Actor(d, 0, worker);
             Require(final.Cargo == 0 && d.View(0).Stock == 180 && ReceivingPoints(home.Site).Any(p=>At(final,p)),
                 "Second delivery paid the wrong stock or settled away from its HQ");
+            var settled=d.View(0);
+            Scenario.ObserveOutcome(predicate,new {
+                Started=began, Ended=d.Tick, Worker=worker, Node=node, settled.Delivered, settled.Stock, final.Cargo
+            },RidgeAdminTicket);
 
-            RidgeDepotTimer();
-            Console.WriteLine("PASS Ridge extraction, carried yield and active construction across live edits");
         }
 
         private static void RidgeDepotTimer()
@@ -556,6 +575,9 @@ namespace Crossing
                 return false;
             }
             var lot=LotPoint(d,0,builder,Hull.Depot,0,suitable:Service);
+            const string predicate=nameof(RidgeActiveTimers)+"/"+nameof(RidgeDepotTimer);
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate,RidgeAdminTicket);
             March(d,0,builder,approach);
             Until(d,AdminTravelTicks(d,0,builder),()=>At(Actor(d,0,builder),approach),
                 $"Depot builder {builder} failed to reach {approach} on {ground.Code}");
@@ -596,6 +618,11 @@ namespace Crossing
             d.Step();
             Require(Actor(d, 0, site.Id).Health == site.Maximum && Actor(d,0,site.Id).BuildTicks==0 &&
                 d.View(0).Stock == 50,"Construction HP or payment changed with build time");
+            var completed=Actor(d,0,site.Id);
+            Scenario.ObserveOutcome(predicate,new {
+                Started=began, Ended=d.Tick, Builder=builder, Depot=site.Id, site.PaidAlloy, site.BuildTotal,
+                completed.BuildTicks, completed.Health, completed.Maximum
+            },RidgeAdminTicket);
             Console.WriteLine($"PASS depot {site.Id} at {lot} on {ground.Code}: paid approach and original construction quote");
         }
 
@@ -646,6 +673,9 @@ namespace Crossing
             // The shared extraction clock and both loaded journeys use real orders.
             d.StageReach(crews[0].Id,faces.First);
             d.StageReach(crews[1].Id,faces.Second);
+            string predicate=nameof(RidgeLastLoads);
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate,RidgeAdminTicket);
             foreach(var crew in crews) Order(d,0,Maneuver.Gather,crew.Id,node);
             var firstClaim=Actor(d,0,crews[0].Id);
             var secondClaim=Actor(d,0,crews[1].Id);
@@ -699,6 +729,10 @@ namespace Crossing
             var final = d.View(0);
             Require(final.Stock == 100 && final.Remaining[node] == 0 && final.Units.All(c => c.Cargo == 0),
                 "Exhausted seam or repeated unload generated new alloy");
+            Scenario.ObserveOutcome(predicate,new {
+                Started=began, Ended=d.Tick, Node=node, Cargo=carriers.Select(c=>c.Cargo).ToArray(),
+                final.Stock, final.Delivered, Remaining=final.Remaining[node]
+            },RidgeAdminTicket);
             Console.WriteLine("PASS Ridge concurrent pickups retained quoted yield and delivered 60 + 40 once");
         }
 
@@ -827,6 +861,9 @@ namespace Crossing
             }
             d.StageReach(west,startA);
             d.StageReach(east,startB);
+            string predicate=onDeck ? nameof(RidgeDeckSightAndFire) : nameof(RidgeSightAndFire);
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate,RidgeAdminTicket);
             Order(d,0,Maneuver.Stance,west,(int)FirePolicy.Hold);
             Order(d,1,Maneuver.Stance,east,(int)FirePolicy.Hold);
             March(d, 0, west, a);
@@ -934,6 +971,10 @@ namespace Crossing
                     "breach blocked the Patrol sweep, both Guards marched, paused Admin edits and reciprocal volleys verified");
             }
             else Console.WriteLine("PASS Ridge sight, fog, retained events, targeted range, HP and live cooldowns");
+            Scenario.ObserveOutcome(predicate,new {
+                Started=began, Ended=d.Tick, Span=span, LaunchTick=shot.Tick, ImpactTick=impact.Tick, impact.Damage,
+                FinalHealth=Actor(d,0,west).Health
+            },RidgeAdminTicket);
         }
 
         // Start from the ordinary first ordered pair on this compact survey.
@@ -1032,6 +1073,9 @@ namespace Crossing
             }
             var lot=LotPoint(d,1,builder.Id,Hull.Depot,0,suitable:FiringSite);
             Require(approach!=gun,"No ground for the hidden shot and final approach");
+            string predicate=nameof(RidgeHiddenShot);
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate,RidgeAdminTicket);
             Order(d, 1, Maneuver.PlaceDepot, builder.Id, lot.X, lot.Y);
             Until(d, AdminTravelTicks(d,1,builder.Id),
                 () => Actor(d, 1, builder.Id).FoundationId > 0, "No exposed foundation");
@@ -1076,6 +1120,10 @@ namespace Crossing
             var retained = d.View(1).Events.Single(e => e.Serial == hit.Serial);
             Require(Actor(d, 1, heavy).Seat == 0 && retained.Source == -1 &&
                 retained.Equals(hit), "Fog edit exposed a past hidden origin");
+            Scenario.ObserveOutcome(predicate,new {
+                Started=began, Ended=d.Tick, Shooter=heavy, Target=target, hit.Damage, DisclosedSource=retained.Source,
+                retained.Serial, retained.Tick
+            },RidgeAdminTicket);
             Console.WriteLine("PASS Ridge hidden shot stays redacted after fog is disabled");
         }
     }

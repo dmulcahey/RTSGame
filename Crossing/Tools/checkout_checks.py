@@ -30,7 +30,7 @@ from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES, SIGHT_ROSTER_DIRECT,
                               NORTH_REPORT_OWNER, NORTH_REPORT_CASES, NORTH_REPORT_ORDERS, MIXED_PUBLICATIONS,
                               MIXED_ENGINE_CONTROLS, MIXED_SCENARIO_CONTROLS,
-                              CONTROL_MEMBERS, CONTROL_COUPLED, CONTROL_SPANS, DIRECT_CONTROLS,
+                              CONTROL_MEMBERS, CONTROL_COUPLED, CONTROL_ROOTS, CONTROL_SPANS, DIRECT_CONTROLS,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
                               RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, CARRYING_ROOT,
@@ -401,8 +401,6 @@ COUPLED_CHILDREN = {
 # Only these leaves of each larger owner share an invocation. Each leaf
 # must prove its own ordered predicates without claiming a clock per arm.
 COUPLED_PROBES = {
-    **{"case:public/" + selector.replace(".", "/", 1): {selector: names}
-       for selector, names in CONTROL_COUPLED.items() if names},
     TACTICAL_ROOT: TACTICAL_DETAIL_COUPLED,
     FOCUS_GAMEPLAY_ROOT: {**RIDGE_FOCUS_COUPLED, **FOCUS_ENGINEERING_COUPLED},
     REACH_ROOT: REACH_COUPLED,
@@ -413,6 +411,12 @@ COUPLED_PROBES = {
     SITING_ROOT: {SITING_BANK: SITING_COUPLED},
     "case:public/" + FAR_SHORE_SERVICES.replace(".", "/", 1): {FAR_SHORE_SERVICES: FAR_SHORE_SERVICE_COUPLED},
 }
+for _selector, _names in CONTROL_COUPLED.items():
+    if _names:
+        _probes = COUPLED_PROBES.setdefault(CONTROL_ROOTS[_selector], {})
+        workspace.require(_selector not in _probes, f"Duplicate observed owner for {_selector}")
+        _probes[_selector] = _names
+
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
 ACTIVE_ROSTER_SEAT_CASES = {
     "unequal-combined-activity": "Combined",
@@ -853,17 +857,23 @@ def reviewed_gameplay(catalogue, admissions):
         root = f"case:public/SCENARIOS/{owner}"
         workspace.require({name: kind for original, name, kind in additional if original == root}
                           == dict.fromkeys(names, short), f"Changed original coupled scenario predicates for {selector}")
+    # Validate the precise original leaf, including split and still-live
+    # siblings. A successfully observed shared prefix is never a timing arm.
+    observed = {}
     for selector, members in CONTROL_MEMBERS.items():
-        root = "case:public/" + selector.replace(".", "/", 1)
-        original = {name: kind for original, name, kind in additional if original == root}
-        workspace.require(original.keys() == members.keys() and
-                          all(kind == (eligible if (root, name) in CONTROL_SPANS[selector] or
-                                       name.startswith(("RepairDecision/", "defeat/seat-", "bank/seat-")) else short)
-                              for name, kind in original.items()),
-                          f"Missing or reclassified control for {selector}")
+        root = CONTROL_ROOTS[selector]
+        for name in members:
+            identity = root, name
+            workspace.require(identity not in observed, f"Duplicate original control for {selector}")
+            live = (identity in CONTROL_SPANS[selector] or
+                    name.startswith(("RepairDecision/", "defeat/seat-", "bank/seat-", "HomePatrol/")) or
+                    name in ("ConcurrentLiftRestoreCheck", "PatrolWatch") or name.startswith("FreightProfiles/"))
+            observed[identity] = eligible if live else short
         expected.extend((root, name, selector) for _, name in CONTROL_SPANS[selector])
+    original = {(root, name): kind for root, name, kind in additional if (root, name) in observed}
+    workspace.require(original == observed, "Missing or reclassified original control predicate")
     for root, name, kind in additional + roster_fixed:
-        if root.replace("case:public/", "").replace("/", ".", 1) in CONTROL_MEMBERS:
+        if (root, name) in observed:
             continue
         if f"SCENARIOS.{root.rsplit('/', 1)[-1]}" in MIXED_SCENARIO_CONTROLS and root.startswith("case:public/SCENARIOS/"):
             # These predicates belong to the existing unsplit authored ticket.
@@ -1059,7 +1069,14 @@ def reviewed_gameplay(catalogue, admissions):
         for ticket, expected in probes.items():
             children = {(owner, name) for name in expected}
             suite, _, suffix = ticket.partition(".")
-            unsplit = (ticket in MIXED_SCENARIO_CONTROLS or ticket in CONTROL_MEMBERS) and suffix == parent and not expansion
+            # The pre-partition catalogue has only the original whole method.
+            # It has no per-invocation observation sink and earns no child proof.
+            if not expansion and suffix.startswith(parent + ".Live.") and ticket in CONTROL_MEMBERS:
+                workspace.require(not any(row[0] == owner for row in partitions),
+                                  f"Missing compiled ticket for {ticket}")
+                continue
+            unsplit = (ticket in MIXED_SCENARIO_CONTROLS or ticket in CONTROL_MEMBERS) and suffix == parent and (
+                not expansion or provider not in scenario.OWNER_BOUND_CASE_SUITES and parent not in scenario.grouped_probes(provider))
             workspace.require(suite == provider and (unsplit or expansion.count(suffix) == 1) and expected
                               and len(children) == len(expected) and children <= identities
                               and children.isdisjoint(coupled) and children.isdisjoint(bindings)

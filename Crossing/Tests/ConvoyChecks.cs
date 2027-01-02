@@ -321,6 +321,8 @@ namespace Crossing
             d.StageConvoyTowers(towers);
             int north=mid-run,south=mid+run;
             int id=d.FleetActor(1,Hull.Mover,(x,south));
+            string predicate=nameof(ConvoyReversal);
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             March(d,1,id,(x,north));
             Until(d,100*Duel.Rate,()=>Actor(d,1,id).Y<=mid,"Mover did not enter the constriction");
             Order(d,1,Maneuver.Stop,id);
@@ -339,6 +341,8 @@ namespace Crossing
                 }
                 Require(At(Actor(d,1,id),(x,y)),"The aligned mover could not reach the turning apron.");
             }
+            Scenario.ObserveOutcome(predicate,new { Mover=id, North=north, South=south, d.Tick },
+                "RIDGE_ROLES.DuelChecks.ConvoyChecks");
         }
 
         // A worker may stop just beyond the bumper while retaining its path.
@@ -374,6 +378,8 @@ namespace Crossing
             int truck=d.FleetActor(0,Hull.Eccentric,(x,y));
             // At three quarters of the gap on both axes the destination
             // clears the true turn radius while staying in its bounding box.
+            string predicate=nameof(MixedConvoyTurn);
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             March(d,0,truck,workerStart);
             d.CheckRetreat(truck,worker,false);
             March(d,0,truck,(workerStart.X+side,workerStart.Y-side));
@@ -390,7 +396,12 @@ namespace Crossing
                 var b=v.Units.Single(u=>u.Id==worker);
                 Require((a.TargetX,a.TargetY)==truckGoal && (b.TargetX,b.TargetY)==workerGoal &&
                     !new RidgeSite(a).Blocks(b.X,b.Y,wall),"Detour changed an order or clipped the worker");
-                if(At(a,truckGoal) && At(b,workerGoal)) return;
+                if(At(a,truckGoal) && At(b,workerGoal))
+                {
+                    Scenario.ObserveOutcome(predicate,new { Truck=truck, Worker=worker, d.Tick },
+                        "RIDGE_ROLES.DuelChecks.ConvoyChecks");
+                    return;
+                }
                 d.Step();
             }
             throw new InvalidOperationException($"Stalled mixed traffic on {map.Code} after {limit} ticks");
@@ -433,6 +444,8 @@ namespace Crossing
             Require(after.Y>lane && map.TurnClear(Hull.Eccentric,after.X,after.Y,after.X,after.Y) &&
                 At(Actor(d,0,worker),(x+gap,lane)),
                 $"Tangent stranded a hull or moved a parked worker. Expected Y > {lane}, got {after.Y}");
+            Scenario.ObserveOutcome(nameof(ConvoyTangent),new { Truck=truck, Worker=worker, Lane=lane, AfterY=after.Y, d.Tick },
+                "RIDGE_ROLES.DuelChecks.ConvoyChecks");
         }
 
         private static void ConvoyTraffic(RidgeMap board,int seat)
@@ -459,6 +472,8 @@ namespace Crossing
             Require(RidgeFleet.Obstructs(0,gap-1,-gap,0,gap,0,gap) &&
                 !RidgeFleet.Obstructs(0,gap,-gap,0,gap,0,gap),"Bad swept contact boundary.");
             Require(d.View(seat).Units.All(c=>c.Id!=obstacle),$"{parked} already in view before departure.");
+            string predicate=$"ConvoyTraffic/seat-{seat}";
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             March(d,seat,id,goal);
             bool seen=false;
             var stopped=Actor(d,1-seat,obstacle);
@@ -483,6 +498,8 @@ namespace Crossing
                 if (At(actor,goal))
                 {
                     Require(seen && At(Actor(d,1-seat,obstacle),centre),"Displaced the parked vehicle.");
+                    Scenario.ObserveOutcome(predicate,new { Seat=seat, Moving=moving.ToString(), Parked=parked.ToString(), Seen=seen, d.Tick },
+                        "RIDGE_ROLES.DuelChecks.ConvoyChecks");
                     return;
                 }
                 d.Step();
@@ -571,6 +588,8 @@ namespace Crossing
             var map=before.Layout;
             var bay=new RidgeSite(Actor(d,seat,host));
             var goal=(X:bay.X,Y:bay.Y+ConvoyRun);
+            string predicate=$"ConvoyPaid/seat-{seat}/{kind}";
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             Order(d,seat,Maneuver.Rally,host,goal.X,goal.Y);
             Order(d,seat,Maneuver.Train,host,(int)kind);
             var paid=d.View(seat);
@@ -614,7 +633,12 @@ namespace Crossing
             {
                 var current=Actor(d,seat,machine.Id);
                 ConvoySweep(current,raw);
-                if (At(current,goal)) return;
+                if (At(current,goal))
+                {
+                    Scenario.ObserveOutcome(predicate,new { Seat=seat, Kind=kind.ToString(), Machine=machine.Id, d.Tick },
+                        "RIDGE_ROLES.DuelChecks.ConvoyChecks");
+                    return;
+                }
                 Require(!current.RouteHeld && (current.TargetX,current.TargetY)==goal,
                     $"Rejected move displaced the valid {kind} order.");
                 Advance(d,Duel.Rate/2);

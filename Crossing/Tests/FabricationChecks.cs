@@ -78,6 +78,8 @@ namespace Crossing
             Require(RidgeFabrication.Product(site.Kind) == kind && d.OpenProjectStand(kind, door.X, door.Y) &&
                 Placement(Report(seat)) == "", $"{Context()} invalid fabrication lot");
 
+            string predicate=$"FabricationBank/seat-{seat}/{kind}";
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             Order(d, seat, Maneuver.Rally, host, door.X, door.Y);
             var empty = d.View(seat);
             var invalid = new Directive(Maneuver.Train, host, (int)kind, 0, site.Heading,
@@ -308,6 +310,8 @@ namespace Crossing
             Require(final.Units.Count(c => c.Seat == seat && c.Kind == kind) == 1 &&
                 final.Stock == after.Stock - active.Alloy && final.Rare == after.Rare - active.Rare,
                 $"{Context()} deployment duplicated the unit or changed the paid balance");
+            Scenario.ObserveOutcome(predicate,new { Seat=seat, Kind=kind.ToString(), Producer=host, Child=child.Id, d.Tick },
+                "RIDGE_ROLES.DuelChecks.FabricationChecks");
         }
 
         internal static void FabricationChecks()

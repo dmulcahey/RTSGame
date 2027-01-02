@@ -72,6 +72,10 @@ namespace Crossing
                 after.Jobs.Single().Id == job.Id && after.QueueTicks == paid.QueueTicks &&
                 after.PaidAlloy == job.Alloy && solo.View(0).Stock == balance,
                 "Global limits crossed matches or changed paid production");
+            Scenario.ObserveOutcome(nameof(BuildingLimits),new {
+                solo.Tick, solo.ConfigRevision, PairedRevision=pvp.ConfigRevision, Job=job.Id,
+                after.QueueTicks, after.PaidAlloy, Stock=solo.View(0).Stock
+            },RidgeAdminTicket);
             Console.WriteLine("PASS shared site limits lowered and restored, paid training retained, invalid and scoped edits denied");
         }
     }

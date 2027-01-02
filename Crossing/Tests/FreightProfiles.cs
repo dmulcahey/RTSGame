@@ -16,6 +16,8 @@ namespace Crossing
                 var (d, mover, _, _, lot) = ProjectRoad(0, Hull.Mover, payload, fog: true, solo: true);
                 string key = payload + ".hp";
                 int field = GridField(key);
+                string predicate=$"FreightProfiles/{payload}/{(returning ? "return" : "advance")}";
+                using var gameplay=Scenario.TimedGameplay(d,predicate);
                 ChangeActor(d, lot, key, 750);
                 d.DamagePost(lot, 375);
                 var start = Actor(d, 0, lot);
@@ -50,6 +52,8 @@ namespace Crossing
                     restored.Maximum == expected && restored.Health == expected / 2 &&
                     (restored.ActorStats ?? report.Config)[field] == expected,
                     "Returned cargo identity, scoped maximum or damage changed");
+                Scenario.ObserveOutcome(predicate,new { Payload=payload.ToString(), Returning=returning, Lot=lot, restored.Maximum, restored.Health, d.Tick },
+                    "RIDGE_ROLES.DuelChecks.LandmarkChecks");
             }
             Console.WriteLine("PASS loaded workshop and radiator edits, private profiles, delivery and return");
         }

@@ -109,6 +109,10 @@ namespace Crossing
                 report.Config.Reach(Hull.Cutter) == 20000 &&
                 report.Config.FellTicks == 3 && report.Config.SkimmerTicks == 300 && report.Config.SkimmerLoad == 2 &&
                 report.Layout.Survey.SameSurvey(coast) && report.Config.Equals(solo.View(1).Config), "Paused coastal terms or sight cutoff");
+            Scenario.ObserveOutcome(nameof(EstuarySettings),new {
+                report.Tick, report.EventSerial, report.EffectsThrough, rules.CoastAlloy, rules.CoastRare,
+                rules.ShoalAlloy, report.Config.FerryCapacity, CutterReach=report.Config.Reach(Hull.Cutter)
+            },RidgeAdminTicket);
             Console.WriteLine("PASS Estuary setup, four hulls, coastal ore, scaled terms, locked ferry slots and paused marine sight cutoff");
         }
     }

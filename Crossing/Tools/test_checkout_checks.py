@@ -492,13 +492,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1239, 150), (emitted, 1269, 120)):
+        for state, exact, unbound in ((original, 1273, 104), (emitted, 1303, 69)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1723, 1142, 581))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 334)
+            self.assertEqual(report["coupledAssertionBindings"], 351 if state is emitted else 346)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -519,7 +519,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1239 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1273 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -577,8 +577,9 @@ class Dispatch(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "verified child observations"):
                     checkout.account_gameplay_timing(deepcopy(reviewed), execution)
         case = leaves["case:public/RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"]
-        self.assertIsNone(case["selector"])
-        self.assertEqual(case["execution"], "unbound")
+        self.assertEqual(case["selector"], "RIDGE_ROLES.DuelChecks.RaidRecovery")
+        self.assertEqual(case["execution"], "not-selected")
+        self.assertEqual(case["timing"], {"disposition": "no-current-evidence"})
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         # A generated ticket reports the aggregate that owns its assertion.
         due = catalogue["reviewedGameplayDue"]
@@ -691,11 +692,16 @@ class Dispatch(unittest.TestCase):
         self.assertEqual({key: row["classification"] for key, row in now.items()},
                          {key: row["classification"] for key, row in was.items()})
         self.assertEqual({key: row["selector"] for key, row in now.items() if row["selector"] != was[key]["selector"]}, bound)
-        self.assertEqual({key: row for key, row in now.items() if key not in bound},
-                         {key: row for key, row in was.items() if key not in bound})
-        for name in (name for names in LIVE_CALLS.values() for name in names):
-            row = now[LANDMARK_ROOT, name]
-            self.assertEqual((row["selector"], row["execution"]), (None, "unbound"))
+        retained = {(LANDMARK_ROOT, name): f"RIDGE_ROLES.{LANDMARKS}.Live.{method}"
+                    for method, predicates in LIVE_CALLS.items() for name in predicates}
+        unchanged = was.keys() - bound.keys() - retained.keys()
+        self.assertEqual({key: now[key] for key in unchanged}, {key: was[key] for key in unchanged})
+        for key, ticket in retained.items():
+            self.assertEqual((was[key]["selector"], was[key]["execution"]), (None, "unbound"))
+            self.assertEqual((now[key]["selector"], now[key]["execution"], now[key]["assertedWith"]),
+                             (None, "not-selected", ticket))
+            self.assertEqual(was[key]["timing"], {"disposition": "unbound"})
+            self.assertEqual(now[key]["timing"], {"disposition": "coupled-assertion", "selector": ticket})
         for key in ("aliases", "reviewedRoots", "supplemental"):
             self.assertEqual(after[key], before[key])
         self.assertCountEqual(after["dispatchCoverage"]["routes"][LANDMARK_ROOT]["cataloguedSelectors"],
@@ -750,7 +756,7 @@ class Dispatch(unittest.TestCase):
                 ("repeated live row", incomplete, lambda d: d.live.append(d.live[0])),
                 ("live and independent", incomplete, lambda d: d.live.append(live_row("UnsafeFreightCheck"))),
                 ("renamed original", incomplete, lambda d: d.frozen.__setitem__(3, "FreightProfile/Radiator/return")),
-                ("missing original", "Missing or reclassified reviewed gameplay case", lambda d: d.frozen.pop(3)),
+                ("missing original", "Missing or reclassified original control predicate", lambda d: d.frozen.pop(3)),
                 ("unknown live row", unknown, lambda d: d.live.append(live_row("ShelterLift"))),
                 ("partial live family", unknown, lambda d: d.live.__setitem__(0, live_row("FreightProfiles/Workshop"))),
                 ("swapped live selectors", unknown, lambda d: swap(d.live, 0, 1, 2)),
@@ -1347,7 +1353,7 @@ class Dispatch(unittest.TestCase):
         due = missing["reviewedGameplayDue"]
         next(eligible for root, eligible, _ in due["unbound"]
              if root == "case:public/RIDGE_ROLES/DuelChecks.RaidRecovery").remove("RaidBank/FarShore/seat-0")
-        with self.assertRaisesRegex(ValueError, "Missing or reclassified reviewed gameplay case"):
+        with self.assertRaisesRegex(ValueError, "Missing or reclassified original control predicate"):
             checkout.inventory(missing, items)
 
         duplicate = deepcopy(catalogue)

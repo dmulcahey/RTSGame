@@ -2366,7 +2366,114 @@ def observed_controls():
             FRONTIER_ROUTES: frontier, SPATIAL_CASE: spatial, OUTPOST_CASE: outpost}
 
 
+ADMIN_TICKET = "ESTUARY.DuelChecks.RidgeAdminV2"
+OPPONENT = "RIDGE_OPENINGS.DuelChecks.FactionOpponent"
+CARE_TICKET = OPPONENT + ".FactionCare"
+BLOCKADE_TICKET = OPPONENT + ".FactionBlockade"
+LANDMARK = "RIDGE_ROLES.DuelChecks.LandmarkChecks"
+FREIGHT_TICKET = LANDMARK + ".Live.FreightProfiles"
+LIFT_TICKET = LANDMARK + ".Live.ConcurrentLiftRestoreCheck"
+
+
+def admin_arguments():
+    clock = dict(Started=nonnegative_int, Ended=nonnegative_int)
+    volley = dict(LaunchTick=nonnegative_int, ImpactTick=nonnegative_int, Damage=int, FinalHealth=int, **clock)
+    edits = {
+        "RidgeOuterEdits/paired-vs-local": dict(SoloRevision=int, PairedRevision=int, Tick=int,
+                                               SoloLimit=int, PairedLimit=int),
+        "BuildingLimits": dict(Tick=int, ConfigRevision=int, PairedRevision=int, Job=int, QueueTicks=int,
+                               PaidAlloy=int, Stock=int),
+        "EstuarySettings": dict(Tick=int, EventSerial=int, EffectsThrough=int, CoastAlloy=int, CoastRare=int,
+                                ShoalAlloy=int, FerryCapacity=int, CutterReach=int),
+        "RidgePaidWork": dict(Producer=positive_int, Queued=int, QueueTicks=int, PaidAlloy=int, Stock=int,
+                              Rare=int, **clock),
+        "RidgeActiveTimers": dict(Worker=positive_int, Node=int, Delivered=int, Stock=int, Cargo=int, **clock),
+        "RidgeActiveTimers/RidgeDepotTimer": dict(Builder=positive_int, Depot=positive_int, PaidAlloy=int,
+                                                   BuildTotal=int, BuildTicks=int, Health=int, Maximum=int, **clock),
+        "RidgeLastLoads": dict(Node=int, Stock=int, Delivered=int, Remaining=int, **clock,
+                               Cargo=lambda row: isinstance(row, list) and len(row) == 2 and all(
+                                   nonnegative_int(n) for n in row)),
+        "RidgeSightAndFire": dict(Span=-1, **volley),
+        "RidgeDeckSightAndFire": dict(Span=nonnegative_int, **volley),
+        "RidgeHiddenShot": dict(Shooter=int, Target=int, Damage=int, DisclosedSource=-1, Serial=int, Tick=int, **clock),
+    }
+    care = {f"FactionCare/{side}/seat-{seat}": dict(Seat=seat, Side=side, Provider=positive_int,
+                Patient=positive_int, Mode=lambda v: v in ("Recover", "Service"), Health=int, **clock)
+            for seat in (0, 1) for side in ("Custodians", "FarShore")}
+    block = {f"FactionBlockade/seat-{seat}": dict(Seat=seat, Depot=positive_int, Bailiff=positive_int, Target=int,
+                Mode="Dislodge", BeforeX=int, BeforeY=int, AfterX=int, AfterY=int, **clock) for seat in (0, 1)}
+    return {ADMIN_TICKET: edits, CARE_TICKET: care, BLOCKADE_TICKET: block}
+
+
+def role_arguments():
+    convoy = {
+        "MixedConvoyTurn": dict(Truck=positive_int, Worker=positive_int, Tick=nonnegative_int),
+        "ConvoyTangent": dict(Truck=positive_int, Worker=positive_int, Lane=int, AfterY=int, Tick=nonnegative_int),
+        "ConvoyReversal": dict(Mover=positive_int, North=int, South=int, Tick=nonnegative_int),
+    }
+    specialist = {}
+    fabrication = {}
+    patrol = {}
+    raid = {}
+    reports = {
+        "ResidentsAndPaidTicket": dict(WestCrew=positive_int, EastCrew=positive_int, WestPost=positive_int,
+            EastPost=positive_int, Housed=2, Queued=1, RemainingHost=positive_int, Tick=nonnegative_int),
+    }
+    landmark = {
+        f"FreightProfiles/{payload}/{mode}": dict(Payload=payload, Returning=returning, Lot=positive_int,
+            Maximum=positive_int, Health=nonnegative_int, Tick=nonnegative_int)
+        for payload in ("Workshop", "Radiator")
+        for mode, returning in (("advance", False), ("return", True))
+    }
+    lift = {"ConcurrentLiftRestoreCheck": dict(Seats=2, Seat0ReverseTicks=positive_int,
+             Seat1ReverseTicks=positive_int, SourceTick=nonnegative_int, RestoreTick=nonnegative_int)}
+    for seat, (moving, parked) in enumerate((("Mover", "Worker"), ("Worker", "Mover"))):
+        convoy[f"ConvoyTraffic/seat-{seat}"] = dict(Seat=seat, Moving=moving, Parked=parked,
+            Seen=True, Tick=nonnegative_int)
+        for kind in ("Procession", "Mover"):
+            convoy[f"ConvoyPaid/seat-{seat}/{kind}"] = dict(Seat=seat, Kind=kind, Machine=positive_int,
+                Tick=nonnegative_int)
+            fabrication[f"FabricationBank/seat-{seat}/{kind}"] = dict(Seat=seat, Kind=kind, Producer=positive_int,
+                Child=positive_int, Tick=nonnegative_int)
+        for mode, cable in (("field", False), ("cable", True)):
+            specialist[f"SpecialistBridge/seat-{seat}/{mode}"] = dict(Seat=seat, Cable=cable, Slot=nonnegative_int,
+                Rig=positive_int, Stock=nonnegative_int, Tick=nonnegative_int)
+        patrol[f"HomePatrol/seat-{seat}"] = dict(Seat=seat, Guard=positive_int, Raider=positive_int,
+            FastTick=nonnegative_int, LinkedTick=nonnegative_int, SlowTick=nonnegative_int, MissedTick=nonnegative_int)
+        reports[f"ForeignOrders/seat-{seat}"] = dict(Seat=seat, Faction=("Custodians", "FarShore")[seat],
+            Base=positive_int, Worker=positive_int, Tick=nonnegative_int)
+    patrol["PatrolWireAndPause"] = dict(Guard=positive_int, Raider=positive_int, Tick=17, Paused=True,
+        ThinkTicks=90, PatrolInterval=90)
+    patrol["PatrolWatch"] = dict(SlowTick=17, FastTick=17, ReversedTick=nonnegative_int)
+    for west, east in (("FarShore", "Custodians"), ("Custodians", "FarShore")):
+        for seat, faction in enumerate((west, east)):
+            raid[f"RaidBank/{west}/seat-{seat}"] = dict(Seat=seat, West=west, Faction=faction, OldLab=positive_int,
+                RaidTick=nonnegative_int, EndTick=nonnegative_int, Doctrine=nonnegative_int,
+                DeliveredAfterRaid=int, RareAfterRaid=int)
+    settings = {
+        "HostedSettings": dict(Seats=2, Fields=positive_int, ConfigVersion=positive_int, Tick=nonnegative_int),
+        "PausedSettings": dict(Actor=positive_int, Paused=True, Tick=nonnegative_int, ConfigRevision=nonnegative_int,
+            Maximum=positive_int),
+    }
+    return {
+        f"RIDGE_ROLES.DuelChecks.{owner}": members
+        for owner, members in (
+            ("ConvoyChecks", convoy), ("SpecialistBridges", specialist),
+            ("FabricationChecks", fabrication), ("ReactionCadence", patrol), ("RaidRecovery", raid),
+            ("FieldReports", reports), ("SpecialistSettings", settings),
+        )
+    } | {FREIGHT_TICKET: landmark, LIFT_TICKET: lift}
+
+
 def control_intervals(selector, name):
+    if selector == ADMIN_TICKET:
+        return () if name in ("RidgeOuterEdits/paired-vs-local", "BuildingLimits", "EstuarySettings") else (name,)
+    if selector in (CARE_TICKET, BLOCKADE_TICKET):
+        return (name,)
+    if selector.startswith("RIDGE_ROLES.DuelChecks.") and selector != DECISION_ORDER:
+        if selector.endswith((".ConvoyChecks", ".SpecialistBridges", ".FabricationChecks", ".RaidRecovery")):
+            return () if name == "ConvoyTangent" else (name,)
+        return (name,) if name == "ResidentsAndPaidTicket" else ()
     if selector == WOODLAND and name.startswith("canopy-loss/") and name.endswith("-edge"):
         return name, name + "/memory"
     if selector == OUTPOST_CASE and name.startswith(("doors/", "berth/")):
@@ -2417,17 +2524,23 @@ def control_members():
             impacts[branch + "/scalar"] = dict(actors, Indexed=False)
             impacts[branch + "/indexed"] = dict(actors, Indexed=True)
     impacts["one-hull-base-zero"] = dict(Actor=positive_int, Tick=positive_int)
-    return {DECISION_ORDER: decisions, DEAD_POSITION: endings, IMPACT_PILOT: impacts, **observed_controls()}
+    return {DECISION_ORDER: decisions, DEAD_POSITION: endings, IMPACT_PILOT: impacts, **observed_controls(),
+            **role_arguments(), **admin_arguments()}
 
 
 CONTROL_MEMBERS = control_members()
+# A ticket can be one live child of an original compiler-partitioned probe.
+CONTROL_PARENTS = {FREIGHT_TICKET: LANDMARK, LIFT_TICKET: LANDMARK,
+                   CARE_TICKET: OPPONENT, BLOCKADE_TICKET: OPPONENT}
+CONTROL_ROOTS = {ticket: "case:public/" + CONTROL_PARENTS.get(ticket, ticket).replace(".", "/", 1)
+                 for ticket in CONTROL_MEMBERS}
 CONTROL_SPANS = {
-    selector: {("case:public/" + selector.replace(".", "/", 1), name): intervals
+    selector: {(CONTROL_ROOTS[selector], name): intervals
                for name in members if (intervals := control_intervals(selector, name))}
     for selector, members in CONTROL_MEMBERS.items()
 }
 CONTROL_COUPLED = {selector: tuple(name for name in members
-                                   if ("case:public/" + selector.replace(".", "/", 1), name)
+                                   if (CONTROL_ROOTS[selector], name)
                                    not in CONTROL_SPANS[selector])
                    for selector, members in CONTROL_MEMBERS.items()}
 
@@ -2435,7 +2548,10 @@ CONTROL_COUPLED = {selector: tuple(name for name in members
 def verify_control_members(selector, observations, metric):
     members = CONTROL_MEMBERS[selector]
     intervals = CONTROL_SPANS[selector]
-    names = [name for group in intervals.values() for name in group]
+    # The retained FreightProfiles method is a single live invocation. Its
+    # observations and spans are required, but none is an independent ticket.
+    names = list(members) if selector == FREIGHT_TICKET else [
+        name for group in intervals.values() for name in group]
     case = selector.partition(".")[0] if selector in DIRECT_CONTROLS.values() else selector
     reason = f"Missing or substituted control timing for {selector}"
     if selector == SPATIAL_CASE:

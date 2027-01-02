@@ -192,6 +192,10 @@ namespace Crossing
                 int stand=door.X+(seat==0 ? 1 : -1)*(Duel.Gap(Hull.Bailiff,Hull.Worker)+Clearance);
                 int rig=d.FleetActor(seat,Hull.Bailiff,(stand,door.Y));
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Exit counter setup");
+                const string ticket="RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionBlockade";
+                string predicate=$"{nameof(FactionBlockade)}/seat-{seat}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate,ticket);
                 d.Step();
                 d.Think(seat);
                 var order=Actor(d,seat,rig).Detail;
@@ -199,6 +203,10 @@ namespace Crossing
                 Advance(d,cfg.CaptureTicks+cfg.ThinkTicks);
                 var displaced=Actor(d,1-seat,other);
                 Require((displaced.X,displaced.Y)!=door,"Bailiff did not move the blocking machine");
+                Scenario.ObserveOutcome(predicate,new {
+                    Started=began, Ended=d.Tick, Seat=seat, Depot=host, Bailiff=rig, order.Target, Mode=order.Mode.ToString(),
+                    BeforeX=door.X, BeforeY=door.Y, AfterX=displaced.X, AfterY=displaced.Y
+                },ticket);
             }
             Console.WriteLine("PASS staged observed exit blocker and physical Bailiff response for both seats");
         }
@@ -221,6 +229,10 @@ namespace Crossing
                 var door=RidgeConvoy.Door(new RidgeSite(rig,seat,kind,point.X,point.Y),Hull.Patrol,0);
                 int patient=d.FleetActor(seat,Hull.Patrol,door,50);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field service setup");
+                const string ticket="RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionCare";
+                string predicate=$"{nameof(FactionCare)}/{side}/seat-{seat}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate,ticket);
                 d.Step();
                 d.Think(seat);
                 var provider=Actor(d,seat,rig);
@@ -229,6 +241,10 @@ namespace Crossing
                     $"Seat {seat} interrupted {kind} {provider.Detail.Mode} {Actor(d,seat,patient).State}");
                 Advance(d,cfg.RepairTicks+1);
                 Require(Actor(d,seat,patient).Health>50,$"Seat {seat} {kind} did not restore its patient");
+                Scenario.ObserveOutcome(predicate,new {
+                    Started=began, Ended=d.Tick, Seat=seat, Side=side.ToString(), Provider=rig, Patient=patient,
+                    Mode=provider.Detail.Mode.ToString(), Health=Actor(d,seat,patient).Health
+                },ticket);
             }
             Console.WriteLine("PASS staged Cradle and workshop orders through paid repair for both seats");
         }

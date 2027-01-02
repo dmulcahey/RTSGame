@@ -129,6 +129,9 @@ namespace Crossing
                             "Patrol targeted an absent raider");
                     }
                 }
+                Scenario.ObserveOutcome($"HomePatrol/seat-{seat}",new { Seat=seat, Guard=guard, Raider=raider,
+                    FastTick=fast.Tick, LinkedTick=normal.Tick, SlowTick=slow.Tick, MissedTick=missed.Tick },
+                    "RIDGE_ROLES.DuelChecks.ReactionCadence");
             }
             PatrolWireAndPause(planning, reaction);
             PatrolWatch(Rules(60, 15));
@@ -181,6 +184,9 @@ namespace Crossing
             var pair = DeployedMatch(d.Config);
             Require(!pair.Apply(0, new Directive(Maneuver.Tune, reaction, 15)) &&
                 !pair.Apply(1, new Directive(Maneuver.Tune, reaction, 15)), "Paired clients edited AI timing");
+            Scenario.ObserveOutcome(nameof(PatrolWireAndPause),new { Guard=guard, Raider=raider, d.Tick,
+                d.Paused, d.Config.ThinkTicks, d.Config.PatrolInterval },
+                "RIDGE_ROLES.DuelChecks.ReactionCadence");
         }
 
         private static void PatrolWatch(RidgeConfig rules)
@@ -211,6 +217,8 @@ namespace Crossing
                 Require(actual.SequenceEqual(SeatPacket(fast.Observe(seat))) &&
                     actual.SequenceEqual(SeatPacket(reversed.WatchReport(seat))), "Watch speed or evaluation order changed a report");
             }
+            Scenario.ObserveOutcome(nameof(PatrolWatch),new { SlowTick=slow.Tick, FastTick=fast.Tick, ReversedTick=reversed.Tick },
+                "RIDGE_ROLES.DuelChecks.ReactionCadence");
         }
     }
 }

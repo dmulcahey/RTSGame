@@ -757,6 +757,8 @@ namespace Crossing
                     fork.View(seat).Layout.Structures.Count(site => site.Id == lift.Lot) == 1,
                     $"Restored seat {seat} lost or duplicated its original yard");
             }
+            Scenario.ObserveOutcome(nameof(ConcurrentLiftRestoreCheck),new { Seats=lifts.Length, Seat0ReverseTicks=reverseTicks[0], Seat1ReverseTicks=reverseTicks[1], SourceTick=d.Tick, RestoreTick=fork.Tick },
+                "RIDGE_ROLES.DuelChecks.LandmarkChecks");
             Console.WriteLine("PASS both Far Shore seats restore, advance and reverse distinct lifts");
         }
 

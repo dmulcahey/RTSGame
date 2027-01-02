@@ -80,6 +80,8 @@ namespace Crossing
             int homeRaid=game.StageLandmarkActor(other,Hull.Heavy,far.X,far.Y);
             int labRaid=game.StageLandmarkActor(other,Hull.Heavy,far.X+gap,far.Y);
             var hidden=game.View(seat);
+            string predicate=$"RaidBank/{west}/seat-{seat}";
+            using var gameplay=Scenario.TimedGameplay(game,predicate);
             Require(frame.SequenceEqual(SeatPacket(hidden)) && control.SequenceEqual(plan(hidden)),
                 "Hidden incursion changed the filtered opening or orders");
             while (game.View(seat).Research==0)
@@ -119,6 +121,11 @@ namespace Crossing
                 $"{RidgeAdvance.Name(before.Own,3-civil)}, hidden orders matched, lost lab {old} at {lost.Tick} " +
                 $"with {funded.ResearchTicks} left and {lost.Stock}/{lost.Rare} stock, HQ {homeFire}, lab {labFire}");
             RaidRebuild(game,lost,plan,old,civil);
+            var recovered=game.View(seat);
+            Scenario.ObserveOutcome(predicate,new { Seat=seat, West=west.ToString(), Faction=before.Own.ToString(),
+                OldLab=old, RaidTick=lost.Tick, EndTick=recovered.Tick, recovered.Doctrine,
+                DeliveredAfterRaid=recovered.Delivered-lost.Delivered, RareAfterRaid=recovered.DeliveredRare-lost.DeliveredRare },
+                "RIDGE_ROLES.DuelChecks.RaidRecovery");
         }
 
         private static string RaidStatus(DuelView v) =>

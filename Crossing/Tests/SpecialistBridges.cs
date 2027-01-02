@@ -52,6 +52,8 @@ namespace Crossing
             int rig=Add(seat,kind,start),marker=0;
             int surveyX=shoeX+sign*survey.Scale.Service(Hull.Thimble);
             var order=RidgeBridgePermit.Place(survey,rig,slot,y,y);
+            string predicate=$"SpecialistBridge/seat-{seat}/{(cable ? "cable" : "field")}";
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             VerifyAnchorOrder(survey,rig,slot,y,y);
             CheckPermit(d,seat,order,false);
             if (cable)
@@ -166,6 +168,8 @@ namespace Crossing
             var fixedDeck=ShelterPacket(d,seat);
             Require(fixedDeck.Stock==opening.Stock-2*cost && fixedDeck.Layout.Cable(slot)==cable &&
                 fixedDeck.Layout.SpanY(slot)==y,"Repair changed alignment, rating or price");
+            Scenario.ObserveOutcome(predicate,new { Seat=seat, Cable=cable, Slot=slot, Rig=rig, Stock=fixedDeck.Stock, d.Tick },
+                "RIDGE_ROLES.DuelChecks.SpecialistBridges");
         }
     }
 }

@@ -130,6 +130,9 @@ namespace Crossing
                     !hosted.Apply(seat, new Directive(Maneuver.TuneFuture, 294, 900, 0)),
                     $"Specialist terms or authority lost on seat {seat}");
             }
+            Scenario.ObserveOutcome("HostedSettings",new { Seats=hosted.SeatCount, Fields=draft.Length,
+                ConfigVersion=RidgeConfig.Version, hosted.Tick },
+                "RIDGE_ROLES.DuelChecks.SpecialistSettings");
 
             // Exercise indices on both sides of the old byte boundary, and
             // the last supported index, while the match clock stays paused.
@@ -172,6 +175,8 @@ namespace Crossing
                 "Personal specialist edit leaked or mismatched directive succeeded");
             Adjust(d, hp, stock[hp]);
             Require(Actor(d, 0, id).Maximum == stock[hp] && d.Tick == tick, "Paused specialist reset");
+            Scenario.ObserveOutcome("PausedSettings",new { Actor=id, d.Paused, d.Tick, d.ConfigRevision, Maximum=stock[hp] },
+                "RIDGE_ROLES.DuelChecks.SpecialistSettings");
             Console.WriteLine("PASS Ridge 17 specialists, 77 specialist fields, 4 reconnaissance controls, site and expansion rules, scoped edits and support limits");
         }
     }
