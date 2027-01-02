@@ -60,7 +60,8 @@ internal sealed class DrillCase
         {
             try
             {
-                test(run);
+                using (Scenario.TimedDrillGameplay("drill-case/" + Key(name)))
+                    test(run);
                 Require(run.histories.Count > 0, "Missing Drill recording");
                 foreach (var (game, history) in run.histories)
                 {
@@ -139,7 +140,9 @@ internal sealed class DrillCase
     {
         MarkState(game);
         interrupted = new { order.Kind, order.X, order.Z, order.Squads };
+        int tick = game.Tick, generation = game.Generation, rows = game.Units.Length;
         bool accepted = game.Accept(order);
+        Scenario.TimingDrillOrder(game, order.Kind, accepted, tick, generation, rows);
         MarkState(game, new Input(order.Kind, order.X, order.Z, (int[])order.Squads.Clone(), accepted));
         interrupted = null;
         return accepted;
@@ -152,7 +155,9 @@ internal sealed class DrillCase
     {
         focus = game;
         interrupted = "Step";
+        int tick = game.Tick, generation = game.Generation, rows = game.Units.Length;
         game.Step();
+        Scenario.TimingDrillStep(game, tick, generation, rows);
         if (game.Tick % interval == 0) MarkState(game);
         interrupted = null;
     }
@@ -177,6 +182,7 @@ internal sealed class DrillCase
 
     internal Drill Copy(Drill game)
     {
+        using var timing = Scenario.TimingVerification();
         MarkState(game);
         return Replay(Decode(Encode(histories[game])), out _);
     }

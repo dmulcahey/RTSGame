@@ -3470,6 +3470,56 @@ def verify_drill_managed(selector, observations):
     return recovery
 
 
+def drill_primary_counts(history, observation):
+    """Count primary steps across generations of one verified 30 Hz recording."""
+    marks = history.get("Marks")
+    reason = "Changed 30 Hz Drill history used for timing"
+    require(history.get("Rate") == 30 and history.get("StdioReference") is False
+            and isinstance(marks, list) and len(marks) == observation["Marks"], reason)
+    generation, tick, prior_ticks, accepted, refused = 0, 0, 0, 0, 0
+    for mark in marks:
+        require(isinstance(mark, dict), reason)
+        next_generation, next_tick = mark.get("Generation"), mark.get("Tick")
+        require(type(next_generation) is int and nonnegative_int(next_tick), reason)
+        if next_generation == generation:
+            require(next_tick >= tick, reason)
+        else:
+            require(next_generation == generation + 1 and next_tick == 0, reason)
+            prior_ticks += tick
+        generation, tick = next_generation, next_tick
+        if (order := mark.get("Order")) is not None:
+            require(isinstance(order, dict) and type(order.get("Accepted")) is bool, reason)
+            if order["Accepted"]:
+                accepted += 1
+            else:
+                refused += 1
+    require((generation, tick, accepted, refused) ==
+            tuple(observation[key] for key in ("Generation", "Tick", "Orders", "Refused")), reason)
+    return prior_ticks + tick, accepted, refused
+
+
+def verify_drill_child_timing(observations, result, primary_counts):
+    order = tuple(drill_child_name(title) for title, _, _ in DRILL_MANAGED_CHILDREN.values())
+    *children, _ = probe_observations(observations, "DRILL.Managed", *order, "drill-recovery")
+    spans = result.get("Spans", ())
+    if result.get("Complete") is not True:
+        require(not spans, "Incomplete Drill claims credited timing")
+        return
+    expected = []
+    for name, facts in zip(order, children, strict=True):
+        counts = []
+        for row in facts["Recordings"]:
+            primary = primary_counts.get(row["Fingerprint"])
+            require(primary is not None, f"Timed Drill history is missing for {name}")
+            counts.append(primary)
+        ticks, accepted, refused = map(sum, zip(*counts, strict=True))
+        if ticks:
+            expected.append((name, ticks, accepted, refused))
+    actual = [tuple(span[k] for k in ("Name", "LiveTicks", "AcceptedOrders", "RejectedOrders"))
+              for span in spans]
+    require(actual == expected, "Missing, duplicate or substituted Drill gameplay timing")
+
+
 def verify_drill_pipe(selector, observations):
     early, rules, *opened = probe_observations(observations, selector, "previous-hello", "missing-rules",
         "truncated-frame-length", "truncated-frame-body", "truncated-encoded-order", "fresh-clean-eof")

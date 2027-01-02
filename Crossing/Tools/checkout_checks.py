@@ -18,7 +18,7 @@ import affected
 import checks
 from feature_evidence import (FOCUS_OPENING_ASSERTIONS, SELECTED_CROSSING, CROSSING_RESULTS, FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
                               TACTICAL_DETAIL_SPANS, TACTICAL_DETAIL_COUPLED, PLAY_ORDERS_SPANS,
-                              RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, observed_target_case,
+                              RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, drill_child_name, observed_target_case,
                               ARCHIVE_ASYNC, ARCHIVE_ASYNC_OWNER,
                               LEGAL_EXPLORE, LEGAL_EXPLORE_OWNER, LEGAL_EXPLORE_CHILDREN,
                               WATCH_PRESSURE, WATCH_PRESSURE_OWNER, WATCH_PRESSURE_CHILDREN,
@@ -278,6 +278,8 @@ STANDING_DIRECT = {key: selector for selector, (key, spans) in STANDING_CONTRACT
 
 
 def shared_span_owners(selector):
+    if selector == DRILL_MANAGED:
+        return DRILL_SPANS
     if selector in WORLD_INTERVALS:
         return WORLD_INTERVALS[selector]
     if selector in CONTROL_SPANS:
@@ -396,12 +398,18 @@ def flight_trail_span_owners(selector):
 
 ACTIVE_ROSTER_OWNER = "DuelChecks.ActiveRosterChecks"
 DRILL_MANAGED_ROOT = "case:public/DRILL/Managed"
+DRILL_MANAGED = "DRILL.Managed"
+# These two controls issue orders without advancing the simulation. Both
+# remain due and neither gets a speed observation from its neighbours.
+DRILL_SPANS = {(DRILL_MANAGED_ROOT, predicate): (drill_child_name(title),)
+               for predicate, (title, _, _) in DRILL_MANAGED_CHILDREN.items()
+               if predicate not in ("Warning", "Reversal")}
 WATCH_PRESSURE_ROOT = f"case:public/{WATCH_PRESSURE}/{WATCH_PRESSURE_OWNER}"
 # One invocation and clock, with independent checks for every original predicate.
 COUPLED_CHILDREN = {
     **{f"case:public/{provider}/{owner}": (f"{provider}.{owner}", names)
        for provider, (owner, names) in (MIXED_PUBLICATIONS | MIXED_ENGINE_CONTROLS).items()},
-    DRILL_MANAGED_ROOT: ("DRILL.Managed", tuple(DRILL_MANAGED_CHILDREN)),
+    DRILL_MANAGED_ROOT: (DRILL_MANAGED, tuple(DRILL_MANAGED_CHILDREN)),
     f"case:public/{ARCHIVE_ASYNC}/{ARCHIVE_ASYNC_OWNER}": (
         f"{ARCHIVE_ASYNC}.{ARCHIVE_ASYNC_OWNER}", ("held-writer-terminal",)),
     WATCH_PRESSURE_ROOT: (f"{WATCH_PRESSURE}.{WATCH_PRESSURE_OWNER}", WATCH_PRESSURE_CHILDREN),
@@ -1093,6 +1101,10 @@ def reviewed_gameplay(catalogue, admissions):
         workspace.require(children == {(owner, name) for name in expected}
                           and children.isdisjoint(bindings) and children.isdisjoint(multiple),
                           f"Changed child coverage for {ticket}")
+        if owner == DRILL_MANAGED_ROOT:
+            workspace.require(DRILL_SPANS.keys() < children, "Missing original Drill ownership")
+            bindings.update(dict.fromkeys(DRILL_SPANS, ticket))
+            children -= DRILL_SPANS.keys()
         coupled.update(dict.fromkeys(children, ticket))
     identities = {(root, name) for root, name, _ in cases}
     for owner, probes in COUPLED_PROBES.items():
@@ -2218,6 +2230,12 @@ def verify_partition_transitions(selector, owners, by_name):
                           and (not stable_rows or span["ActorRows"] > 0 and span["ActorRows"] % moved == 0),
                           f"Unexpected gameplay transition for {selector}/{span['Name']}")
 
+    if selector == DRILL_MANAGED:
+        workspace.require(owners == DRILL_SPANS, "Changed Drill interval ownership")
+        for name, span in by_name.items():
+            require_span(span)
+            workspace.require(span["ActorRows"] > 0, f"Missing active Drill actors for {name}")
+        return
     if selector in WORLD_INTERVALS:
         workspace.require(owners == WORLD_INTERVALS[selector], f"Changed world interval ownership for {selector}")
         for name, span in by_name.items():
@@ -3093,7 +3111,7 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                     for metric in outcome["caseMetrics"]})
                 if provider == "DRILL":
                     # verify_settled_case has reopened and checked each child's histories.
-                    # Their assertions share a clock, never multiply that clock by child count.
+                    # Only stepped histories have separately verified intervals.
                     ticket, children = COUPLED_CHILDREN[DRILL_MANAGED_ROOT]
                     managed_execution[provider]["cases"][ticket]["verifiedChildren"] = list(children)
         for provider in ticket_providers:

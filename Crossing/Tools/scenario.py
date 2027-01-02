@@ -1033,13 +1033,20 @@ def read_drill_recording(path):
             or not isinstance(parsed.get("Case"), str) or not parsed["Case"]
             or type(parsed.get("StdioReference")) is not bool):
         raise ValueError(f"Invalid drill recording metadata: {path.name}")
-    return parsed["Case"], body_digest.hexdigest().upper(), parsed["StdioReference"]
+    return parsed, body_digest.hexdigest().upper()
 
 
-def verify_drill_recordings(folder, observations, owners):
-    """Bind already-validated drill-case/ Recordings to actual retained .drill bodies."""
-    from feature_evidence import DRILL_CHILD_PREFIX
+def verify_drill_recordings(folder, observations, owners, metrics):
+    """Bind the original observations and any claimed timing to retained .drill bodies."""
+    from feature_evidence import DRILL_CHILD_PREFIX, drill_primary_counts, verify_drill_child_timing
 
+    managed_case = "DRILL.Managed"
+    timing = None
+    if any(owner == managed_case for owner, _ in owners):
+        timing = metrics.get(managed_case.casefold())
+        if timing is None:
+            raise ValueError(f"Missing original case timing for {managed_case}")
+    timed_observations = {}
     expected = Counter()
     allow_stdio = False
     label = ", ".join(owner for owner, _ in owners)
@@ -1059,6 +1066,8 @@ def verify_drill_recordings(folder, observations, owners):
                         or not isinstance(fp, str) or not re.fullmatch(r"[A-F0-9]{64}", fp)):
                     raise ValueError(f"Invalid drill recording entry in observation {owner}/{name}")
                 expected[(case, fp, stdio)] += 1
+                if owner == managed_case and timing["Complete"]:
+                    timed_observations[fp] = entry
                 owner_count += 1
         if not owner_count:
             raise ValueError(f"Missing drill recording observations for {owner}")
@@ -1066,13 +1075,20 @@ def verify_drill_recordings(folder, observations, owners):
     if records:
         raise ValueError(f"Unexpected simulator recording alongside {label} drill histories")
     actual = Counter()
+    counts = {}
     for path in drills:
-        case_name, body_fp, stdio = read_drill_recording(path)
+        history, body_fp = read_drill_recording(path)
+        stdio = history["StdioReference"]
         if stdio and not allow_stdio:
             raise ValueError(f"Unexpected stdio drill recording for {label}: {path.name}")
-        actual[(case_name, body_fp, stdio)] += 1
+        actual[(history["Case"], body_fp, stdio)] += 1
+        if not stdio and body_fp in timed_observations:
+            counts[body_fp] = drill_primary_counts(history, timed_observations[body_fp])
     if actual != expected:
         raise ValueError(f"Missing, extra or substituted drill recordings for {label}")
+    if timing is not None:
+        children = [(name, facts) for (owner, name), facts in observations.items() if owner == managed_case]
+        verify_drill_child_timing(children, timing, counts)
 
 
 def simulation(folder, native, recorded):
@@ -3277,7 +3293,7 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, su
             *((owner, True) for owner in DRILL_LINK_CASES if owner in validated),
         ]
         if drill_owners:
-            verify_drill_recordings(path.parent, observations, drill_owners)
+            verify_drill_recordings(path.parent, observations, drill_owners, metrics)
     if assertions is not None:
         assertions.extend(results)
     return dict(log=checksum.hexdigest(), pass_lines=len(results), recorded=recorded, **timing), errors, tail
@@ -4028,7 +4044,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
         if len(claimed) != 2 or any(retained[archive] != count for archive, count in claimed.items()):
             raise ValueError(f"Unbound denial continuation histories for {key}")
     if not status and (key == "DRILL.Managed" or key in DRILL_LINK_CASES):
-        verify_drill_recordings(part.parent, observations, ((key, key in DRILL_LINK_CASES),))
+        verify_drill_recordings(part.parent, observations, ((key, key in DRILL_LINK_CASES),), metrics)
     report = dict(log=observed, pass_lines=len(assertions), recorded=recorded, **timing)
     claim = claims.get(key)
     if not status and isinstance(claim, dict) and "children" in claim:

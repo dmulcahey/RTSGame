@@ -2017,7 +2017,7 @@ class Batches(unittest.TestCase):
                         continue
                     lines.append(obs(family, name, facts))
                 lines.extend(line + "\n" for line in recorded)
-                lines.append(self.timing_marker(family))
+                lines.append("SCENARIO_TIMING " + json.dumps(test_checks.family_fixture_timing(family)) + "\n")
                 lines.append(f"FAMILY {family} passed elapsed_us=5\n")
             (folder / "output.log").write_text("".join(lines))
             row = dict(key="DRILL", args=["suite", "DRILL"], inputs={})
@@ -2152,7 +2152,7 @@ class Batches(unittest.TestCase):
             part_log.write_text(
                 "".join(obs(key, name, facts) for name, facts in bound)
                 + "".join(line + "\n" for line in recorded)
-                + self.timing_marker(key)
+                + "SCENARIO_TIMING " + json.dumps(test_checks.family_fixture_timing(key)) + "\n"
                 + f"FAMILY {key} passed elapsed_us=5\n"
                 + f"STAGE verified {key} {job['ticket']}\n")
             report, digest = scenario.family_log(part_log, job, 0, scenario.digest(part_log))
@@ -2174,6 +2174,85 @@ class Batches(unittest.TestCase):
                 self.assertIsNone(scenario.restore_part(self.root / f"refused-{token}", part_dir, job,
                                                         suite_row, resealed, "prior"))
             target.write_bytes(orig_bytes)
+
+    def test_drill_timing_binds_to_primary_history_including_reset(self):
+        import hashlib
+        from feature_evidence import drill_child_name
+        from test_feature_evidence import drill_managed_observations
+
+        key = "DRILL.Managed"
+        job = dict(key=key, ticket="A" * 64, timing=True)
+        folder = self.root / "records/drill/completed"
+        folder.mkdir(parents=True)
+        log = self.root / "output.log"
+        observations = drill_managed_observations()
+        spans = []
+        mixed = drill_child_name("Mixed")
+        paused = drill_child_name("PausedOrders")
+
+        def encoded_line(marker, value):
+            return marker + " " + json.dumps(value) + "\n"
+
+        for name, facts in observations:
+            if name == "drill-recovery":
+                continue
+            ticks = 0
+            for index, row in enumerate(facts["Recordings"]):
+                title = row["Case"]
+                finish = 0 if title in {"Mixed", "Reversal", "Warning"} else row["Tick"]
+                marks = [dict(Generation=1, Tick=0)]
+                if title == "Mixed":
+                    marks.append(dict(Generation=1, Tick=3))
+                if title == "PausedOrders":
+                    marks.extend((dict(Generation=1, Tick=0, Order=dict(Accepted=False)),
+                                  dict(Generation=1, Tick=1, Order=dict(Accepted=True))))
+                if title in {"Mixed", "Warning"}:
+                    marks.append(dict(Generation=2, Tick=0, Order=dict(Accepted=True)))
+                else:
+                    marks.append(dict(Generation=1, Tick=finish))
+                marks[-1]["Digest"] = row["Digest"]
+                row.update(Generation=marks[-1]["Generation"], ReplayGeneration=marks[-1]["Generation"],
+                           Tick=finish, ReplayTick=finish, Operations=len(marks), Marks=len(marks), Staged=0,
+                           Orders=int(title in {"Mixed", "Warning", "PausedOrders"}), Refused=int(title == "PausedOrders"))
+                data = dict(Case=title, Rate=30, StdioReference=False, Marks=marks)
+                blob = json.dumps(data).encode()
+                checksum = hashlib.sha256(blob).digest()
+                row["Fingerprint"] = checksum.hex().upper()
+                (folder / f"{name.replace('/', '-')}-{index}.drill").write_bytes(blob + checksum)
+                ticks += 3 if title == "Mixed" else finish
+            if ticks:
+                spans.append(dict(Schema=1, CaseId=key, Name=name, LiveUs=ticks, LiveTicks=ticks,
+                                  HeldSteps=0, ActorRows=ticks * 12,
+                                  AcceptedOrders=sum(row["Orders"] for row in facts["Recordings"]),
+                                  RejectedOrders=sum(row["Refused"] for row in facts["Recordings"])))
+
+        def read(spans, *, clock=None):
+            totals = {field: sum(row[field] for row in spans) for field in scenario.SPAN_TOTALS}
+            if clock is None:
+                clock = self.timing_marker(key, SpanCount=len(spans), WallUs=totals["LiveUs"]+6, **totals)
+            log.write_text("".join(encoded_line("SCENARIO_OBSERVATION",
+                                                dict(Schema=1, CaseId=key, Name=name, Facts=facts))
+                                   for name, facts in observations)
+                           + clock + "".join(encoded_line("SCENARIO_SPAN", span) for span in spans)
+                           + f"FAMILY {key} passed elapsed_us=5\n"
+                           + f"STAGE verified {key} {job['ticket']}\n")
+            scenario.case_log(log)
+            return scenario.family_log(log, job, 0, scenario.digest(log))
+
+        report, _ = read(spans)
+        primary = {row["Name"]: row for row in report["caseMetrics"][0]["Spans"]}
+        self.assertEqual(primary[mixed]["LiveTicks"], 3)
+        self.assertEqual(primary[paused]["RejectedOrders"], 1)
+        self.assertNotIn(drill_child_name("Reversal"), primary)
+        self.assertNotIn(drill_child_name("Warning"), primary)
+        for bad in (spans[1:], [spans[1], spans[0], *spans[2:]], [*spans, spans[-1]],
+                    [dict(spans[0], LiveTicks=spans[0]["LiveTicks"]+1), *spans[1:]],
+                    [dict(row, AcceptedOrders=row["AcceptedOrders"]+1) if row["Name"] == mixed else row
+                     for row in spans]):
+            with self.assertRaises(ValueError):
+                read(bad)
+        with self.assertRaises(ValueError):
+            read(spans, clock="")
 
     def test_prebuild_suite_policy_and_local_scope(self):
         # Independent release expectations. Review these when moving any

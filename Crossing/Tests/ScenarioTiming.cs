@@ -17,6 +17,12 @@ namespace Crossing
         internal static void StartTimedGameplay(Duel game) => timingCase.Value?.Start(game, null);
         internal static TimingSegment TimedGameplay(Duel game, string branch, string? casePrefix = null) =>
             timingCase.Value is { } active && active.Owns(casePrefix) ? new(active, game, branch) : default;
+        internal static TimingSegment TimedDrillGameplay(string branch) =>
+            timingCase.Value is { } active && active.IsManagedDrill ? new(active, branch) : default;
+        internal static void TimingDrillStep(Drill game, int tick, int generation, int actorRows) =>
+            timingCase.Value?.DrillStep(game, tick, generation, actorRows);
+        internal static void TimingDrillOrder(Drill game, Command command, bool accepted, int tick, int generation, int actorRows) =>
+            timingCase.Value?.DrillOrder(game, command, accepted, tick, generation, actorRows);
         internal static TimingExclusion TimingReplay(MatchCursor cursor) => new(timingCase.Value, cursor);
         internal static TimingExclusion TimingVerification() => new(timingCase.Value, null);
         internal static TimingFixtureScope TimingFixture(Duel game) => new(timingCase.Value, game);
@@ -97,6 +103,11 @@ namespace Crossing
                 timing = active?.Start(game, branch) == true ? active : null;
             }
 
+            internal TimingSegment(CaseTiming active, string branch)
+            {
+                timing = active.StartDrill(branch) ? active : null;
+            }
+
             public void Dispose() => timing?.End();
         }
 
@@ -141,6 +152,8 @@ namespace Crossing
             private readonly List<TimingSpan> spans = new();
             private TimingSpan? spanStart;
             private long since, setupTicks, liveTicks, heldSteps, actorRows, acceptedOrders, rejectedOrders;
+            private long drillLiveStart;
+            private bool drillActive;
             private TimingPhase phase;
             private int excluded, fixtureDepth, lastTick;
             private Duel? liveGame;
@@ -153,6 +166,8 @@ namespace Crossing
                 this.caseId = caseId;
                 timingCase.Value = this;
             }
+
+            internal bool IsManagedDrill => caseId == "DRILL.Managed" && Drill.Hz == 30;
 
             internal bool Owns(string? prefix) =>
                 prefix == null || caseId.StartsWith(prefix, StringComparison.Ordinal);
@@ -215,19 +230,47 @@ namespace Crossing
                 return true;
             }
 
+            internal bool StartDrill(string branch)
+            {
+                if (!OnOwnerThread()) return false;
+                if (phase != TimingPhase.Setup || excluded != 0 || fixtureDepth != 0 || liveGame != null ||
+                    drillActive || implicitBoundary || !BoundedSpanName(branch) || !branches.Add(branch))
+                {
+                    Incomplete("multiple-or-nested-gameplay-boundaries");
+                    return false;
+                }
+                drillActive = true;
+                drillLiveStart = phaseTime[(int)TimingPhase.Live];
+                spanStart = ReadSpan(branch);
+                ChangePhase(TimingPhase.Live);
+                return true;
+            }
+
             internal void End()
             {
                 if (!OnOwnerThread()) return;
-                if (liveGame == null || implicitBoundary || excluded != 0 || fixtureDepth != 0 ||
-                    liveGame.Tick != lastTick || spanStart is not { } start)
+                if (implicitBoundary || excluded != 0 || fixtureDepth != 0 || spanStart is not { } start ||
+                    (!drillActive && (liveGame == null || liveGame.Tick != lastTick)))
                 {
                     Incomplete("unattributed-live-work");
                     return;
                 }
-                measuredWorlds[liveGame] = lastTick;
+                if (liveGame != null) measuredWorlds[liveGame] = lastTick;
                 liveGame = null;
                 ChangePhase(TimingPhase.Setup);
                 spanStart = null;
+                if (drillActive && liveTicks == start.LiveTicks)
+                {
+                    // An order-only exercise can pass its assertions but has no 30 Hz rate.
+                    phaseTime[(int)TimingPhase.Setup] += phaseTime[(int)TimingPhase.Live] - drillLiveStart;
+                    phaseTime[(int)TimingPhase.Live] = drillLiveStart;
+                    acceptedOrders = start.AcceptedOrders;
+                    rejectedOrders = start.RejectedOrders;
+                    branches.Remove(start.Name);
+                    drillActive = false;
+                    return;
+                }
+                drillActive = false;
                 var end = ReadSpan(start.Name);
                 if (end.LiveUs < start.LiveUs || end.LiveTicks < start.LiveTicks || end.HeldSteps < start.HeldSteps ||
                     end.ActorRows < start.ActorRows || end.AcceptedOrders < start.AcceptedOrders ||
@@ -321,6 +364,34 @@ namespace Crossing
                 actorRows += rows;
             }
 
+            internal void DrillStep(Drill game, int tick, int generation, int rows)
+            {
+                if (!drillActive || !OnOwnerThread()) return;
+                if (phase != TimingPhase.Live || game.Generation != generation || game.Tick - (long)tick != 1 || rows < 0)
+                {
+                    Incomplete("unattributed-live-step");
+                    return;
+                }
+                liveTicks++;
+                actorRows += rows;
+            }
+
+            internal void DrillOrder(Drill game, Command command, bool accepted, int tick, int generation, int rows)
+            {
+                if (!drillActive || !OnOwnerThread()) return;
+                if (accepted) acceptedOrders++;
+                else rejectedOrders++;
+                if (accepted && command == Command.Advance)
+                {
+                    DrillStep(game, tick, generation, rows);
+                    return;
+                }
+                bool reset = accepted && command is Command.Restart or Command.Replay;
+                if (phase != TimingPhase.Live || (reset ? game.Generation - (long)generation != 1 || game.Tick != 0
+                                                        : game.Generation != generation || game.Tick != tick))
+                    Incomplete("unattributed-live-order");
+            }
+
             private bool OwnsLiveWorld(Duel game) => ReferenceEquals(game, liveGame);
 
             internal void BeforeAuthority(Duel game)
@@ -363,7 +434,7 @@ namespace Crossing
                 {
                     if (!implicitBoundary && branches.Count == 0) reason = "no-gameplay-boundary";
                     else if (excluded != 0 || fixtureDepth != 0 || spans.Count != branches.Count ||
-                             (!implicitBoundary && liveGame != null) ||
+                             drillActive || (!implicitBoundary && liveGame != null) ||
                              (liveGame != null && liveGame.Tick != lastTick))
                         reason = "unattributed-live-work";
                     else if (liveTicks == 0 || phaseTime[(int)TimingPhase.Live] < 10) reason = "no-measurable-live-ticks";
