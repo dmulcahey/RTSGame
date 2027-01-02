@@ -959,19 +959,23 @@ def case_histories(folder):
 
 
 def verify_survey_histories(folder, key, recorded, claim):
-    from feature_evidence import survey_recording_count
+    from feature_evidence import TACTICAL_DETAIL_OUTCOMES, survey_recording_count
 
     count = survey_recording_count(key, claim)
     if count is None:
         return
     records, drills = case_histories(folder)
-    owner = key.partition(".")[2]
+    # RoleProbes retain the original method as ProbeTitle. Parameterized
+    # children in the survey suites use the full registered family name.
+    tactical = key in TACTICAL_DETAIL_OUTCOMES
+    owner = key.rsplit(".", 1)[1] if tactical else key.partition(".")[2]
     declared = (re.fullmatch(rf"RECORDED {re.escape(owner)} {count} verified, ([0-9]+) staged", recorded[0])
                 if len(recorded) == 1 else None)
     declaration_matches = declared is not None and int(declared[1]) <= count if count else not recorded
     if len(records) != count or drills or not declaration_matches:
-        owner = "Reach" if key.startswith("REACH.") else "SiteTrial"
-        raise ValueError(f"Missing or substituted {owner} histories for {key}")
+        family = "SiteTrial" if owner.startswith("DuelChecks.SiteTrial.") else (
+            "Reach" if key.startswith("REACH.") else owner)
+        raise ValueError(f"Missing or substituted {family} histories for {key}")
 
 
 DRILL_MAX_BYTES = 4 * 1024 * 1024

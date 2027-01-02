@@ -2362,6 +2362,21 @@ class Batches(unittest.TestCase):
                 read([left, right], header)
         self.assertFalse(scenario.same_timing({"caseMetrics": [valid]}, {"caseMetrics": [read([right, left])]}))
 
+    def test_tactical_recordings_use_the_registered_original_probe_title(self):
+        records = self.root / "records" / "simulator" / "completed"
+        records.mkdir(parents=True)
+        for i in range(2):
+            (records / f"{i}.rcm").write_bytes(bytes([i]))
+        key = "RIDGE_ROLES.DuelChecks.TacticalCrests"
+        expected = ["RECORDED TacticalCrests 2 verified, 2 staged"]
+        scenario.verify_survey_histories(self.root, key, expected, None)
+        for wrong in ("DuelChecks.TacticalCrests", "TacticalBearings"):
+            with self.assertRaisesRegex(ValueError, "TacticalCrests histories"):
+                scenario.verify_survey_histories(self.root, key, [expected[0].replace("TacticalCrests", wrong)], None)
+        (records / "1.rcm").unlink()
+        with self.assertRaisesRegex(ValueError, "TacticalCrests histories"):
+            scenario.verify_survey_histories(self.root, key, expected, None)
+
     def test_reach_partitions_preserve_original_corpus_assertions(self):
         from feature_evidence import verify_reach_corpus
         samples = {}

@@ -308,12 +308,44 @@ SITING_SPANS = {
 }
 
 
+CIVIC_SERVICES = "RIDGE_ROLES.DuelChecks.CustodianServices"
+FAR_SHORE_SERVICES = "RIDGE_ROLES.DuelChecks.FarShoreServices"
+CIVIC_SERVICE_PREDICATES = tuple(
+    predicate for seat in (0, 1) for predicate in (
+        f"CivicBuilders/seat-{seat}/household", f"CivicBuilders/seat-{seat}/independent",
+        f"CivicPriority/seat-{seat}", f"CivicPower/seat-{seat}/1", f"CivicPower/seat-{seat}/2",
+        f"CivicSharing/seat-{seat}", f"CivicReserve/seat-{seat}/Clinic", f"CivicReserve/seat-{seat}/Ward",
+        f"CivicWard/seat-{seat}", f"CivicCradle/seat-{seat}", f"CivicBailiff/seat-{seat}",
+        f"CivicHallExit/seat-{seat}"))
+FAR_SHORE_INCOMING = (("Worker", ("exposed", "deployed", "moving")),
+                      ("Patrol", ("planted", "exposed", "stacked")),
+                      ("Heavy", ("planted", "exposed", "stacked")))
+FAR_SHORE_SWEEP_AIM = ("SweepAim/fog-off", "SweepAim/fog-on")
+FAR_SHORE_SERVICE_PREDICATES = FAR_SHORE_SWEEP_AIM + tuple(
+    predicate for seat in (0, 1) for predicate in (
+        f"FixedMapReserve/seat-{seat}", f"ColdWorks/seat-{seat}", f"HeatAndDuty/seat-{seat}",
+        f"ComputeLimited/seat-{seat}", f"WorkshopAid/seat-{seat}",
+        *(f"Incoming/seat-{seat}/{kind}/{posture}" for kind, postures in FAR_SHORE_INCOMING for posture in postures),
+        f"SweepPass/seat-{seat}"))
+FAR_SHORE_SERVICE_COUPLED = tuple(name for name in FAR_SHORE_SERVICE_PREDICATES
+                                  if name.startswith(("SweepAim/", "FixedMapReserve/", "Incoming/")))
+SERVICE_PREDICATES = {CIVIC_SERVICES: CIVIC_SERVICE_PREDICATES, FAR_SHORE_SERVICES: FAR_SHORE_SERVICE_PREDICATES}
+SERVICE_SPANS = {
+    selector: {("case:public/" + selector.replace(".", "/", 1), predicate):
+               (tuple(f"{predicate}/{phase}" for phase in ("production", "alternate-doctrine", "refit"))
+                if predicate.startswith("HeatAndDuty/") else (predicate,))
+               for predicate in predicates if predicate not in FAR_SHORE_SERVICE_COUPLED}
+    for selector, predicates in SERVICE_PREDICATES.items()
+}
+
+
 OBSERVED_SPANS = {
     FIELD_ANGLES: FIELD_ANGLE_SPANS,
     WORKS_RECOVERY: WORKS_RECOVERY_SPANS,
     **DOCTRINE_SPANS,
     **LIVE_OPENING_SPANS,
     **SITING_SPANS,
+    **SERVICE_SPANS,
 }
 
 
@@ -325,6 +357,31 @@ TACTICAL_ROOT = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
 TACTICAL_GROUP = "RIDGE_ROLES.DuelChecks.TacticalTargets"
 ACTIVE_ROSTER_FRESH = "ACTIVE_ROSTER.FreshWatch.2"
 ACTIVE_ROSTER_FRESH_CASES = frozenset((ACTIVE_ROSTER_FRESH, "ACTIVE_ROSTER.FreshWatch.8"))
+
+
+TACTICAL_DETAIL_PREFIX = "RIDGE_ROLES.DuelChecks."
+TACTICAL_DETAIL_OUTCOMES = {
+    TACTICAL_DETAIL_PREFIX + "TacticalSignals": tuple(
+        f"TacticalSignals/seat-{seat}/{arm}" for seat in (0, 1)
+        for arm in ("disrupt-off", "disrupt-on", "heard-off", "heard-on")),
+    TACTICAL_DETAIL_PREFIX + "TacticalFiringAngles": tuple(
+        f"TacticalFiringAngles/seat-{seat}/{preset}/{terrain}/{side}" for seat in (0, 1)
+        for preset in ("ordinary", "stacked") for terrain in ("edge", "open")
+        for side in ("front", "side", "rear")),
+    **{TACTICAL_DETAIL_PREFIX + owner: tuple(f"{owner}/seat-{seat}" for seat in (0, 1))
+       for owner in ("TacticalScoutReports", "TacticalCrests", "TacticalBearings")},
+    TACTICAL_DETAIL_PREFIX + "TacticalVolley": ("TacticalVolley/lethal", "TacticalVolley/survives"),
+}
+TACTICAL_DETAIL_COUPLED = {selector: names for selector, names in TACTICAL_DETAIL_OUTCOMES.items()
+                           if selector.endswith(".TacticalSignals")}
+TACTICAL_VOLLEY_RATES = (10, 37, 80)
+TACTICAL_DETAIL_SPANS = {
+    selector: {(TACTICAL_ROOT, name):
+               tuple(f"{name}/speed-{speed}" for speed in TACTICAL_VOLLEY_RATES)
+               if selector.endswith(".TacticalVolley") else (name,)
+               for name in names}
+    for selector, names in TACTICAL_DETAIL_OUTCOMES.items() if selector not in TACTICAL_DETAIL_COUPLED
+}
 
 
 def tactical_targets():
@@ -579,6 +636,7 @@ MIXED_SCENARIO_CONTROLS = {
 
 def observed_case(selector):
     return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or carrying_case(selector) or
+            selector in TACTICAL_DETAIL_OUTCOMES or
             selector in MIXED_SCENARIO_CONTROLS or selector in RIDGE_FOCUS_COUPLED or
             (selector.startswith("NORTH_REPORT.") and selector.removeprefix("NORTH_REPORT.") in NORTH_REPORT_CASES) or selector in SIGHT_ROSTER_DIRECT or
             selector in BRIDGE_NAVIGATION or
@@ -595,6 +653,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector in TACTICAL_DETAIL_OUTCOMES:
+        return verify_tactical_detail(selector, observations, result)
     if carrying_case(selector):
         return verify_carrying(selector, observations, result)
     if selector in SIGHT_ROSTER_DIRECT:
@@ -796,6 +856,9 @@ def verify_site_trial_draws(selector, deployment, observations):
 
 
 def survey_recording_count(selector, claim):
+    if selector in TACTICAL_DETAIL_OUTCOMES:
+        # Each Watch comparison preserves a live and a staged continuation.
+        return 12 if selector.endswith(".TacticalVolley") else len(TACTICAL_DETAIL_OUTCOMES[selector])
     if carrying_case(selector):
         require(claim is not None and nonnegative_int(claim.get("recordings")),
                 f"Missing Carrying recording count for {selector}")
@@ -1079,11 +1142,139 @@ def positive_distance(value):
     return (type(value) is int or type(value) is float and isfinite(value)) and value > 0
 
 
+def verify_tactical_signal(row, name, seat, arm):
+    on = arm.endswith("-on")
+    if arm.startswith("disrupt-"):
+        verify_probe_facts(row, name, Seat=seat, Emitter=positive_int, Decoy=positive_int,
+                           Jammer=positive_int if on else 0, Disclosed=not on, Picked=positive_int,
+                           Recovered=True if on else None, InvalidEmitters=4 if on else None)
+        require(row["Emitter"] != row["Decoy"] and row["Picked"] == row["Emitter" if on else "Decoy"]
+                and (not on or row["Jammer"] == row["Emitter"]), f"Wrong jammer or guard target for {name}")
+    else:
+        verify_probe_facts(row, name, Seat=seat, Revealed=False, Cues=int(on),
+                           AddedBytes=5 if on else 0, Bearing=("E" if seat == 0 else "W") if on else None)
+
+
+def verify_tactical_scout(row, name, seat):
+    verify_probe_facts(row, name, Seat=seat, Started=nonnegative_int, Ended=positive_int,
+                       WeatherTicks=positive_int, EnemyRadius=0, Optics=16000, Checks=list)
+    start, weather = row["Started"], row["WeatherTicks"]
+    checkpoints = ((0, False, 10000, False), (0, True, 13000, False), (0, True, 13000, True),
+                   (0, False, 10000, False), (0, False, 10000, False),
+                   (weather, True, 6500, False), (4 * weather, True, 13000, True))
+    require(len(row["Checks"]) == len(checkpoints) and row["Ended"] == start + 4 * weather,
+            f"Missing standing scout weather transition for {name}")
+    for sample, (offset, active, radius, seen) in zip(row["Checks"], checkpoints, strict=True):
+        require(type(sample) is dict, f"Invalid tactical sight sample for {name}")
+        verify_probe_facts(sample, name, Tick=start + offset, Active=active, Radius=radius,
+                           TargetRadius=radius, Visible=seen, Reported=seen)
+
+
+def verify_tactical_angle(row, name, seat, preset, terrain, side):
+    sector = {"front": 1, "side": 0, "rear": -1}[side]
+    covered = terrain == "edge"
+    # The Patrol control holds base damage at 25. Only the stacked
+    # preset raises the frontal and foliage percentages to 60.
+    reduction = 60 if preset == "stacked" else 20
+    pct = max(0, 100 + (-reduction if sector > 0 else 15 if sector < 0 else 0) - covered * reduction)
+    verify_probe_facts(row, name, Seat=seat, Sector=sector, Covered=covered, Percent=pct, Raw=positive_int,
+                       Damage=nonnegative_int, Lost=nonnegative_int, Outcome=str, Started=nonnegative_int,
+                       Launch=positive_int, Hit=positive_int, Ended=positive_int)
+    expected_damage = (row["Raw"] * pct + 50) // 100
+    require(row["Launch"] == row["Started"] + 1 < row["Hit"] == row["Ended"]
+            and row["Damage"] == row["Lost"] == expected_damage
+            and row["Outcome"] == ("ZeroHull" if expected_damage == 0 else "Hull"),
+            f"Incorrect tactical angle, damage or delayed impact for {name}")
+
+
+def verify_tactical_bearing(row, name, seat):
+    verify_probe_facts(row, name, Seat=seat, Gun=positive_int, Source=-1, LaunchSerial=0, Damage=positive_int,
+                       Hidden=True, CollapsedOrigin=True, CueSource=nonnegative_int, CueSector=0,
+                       VisibleSources=list, Started=nonnegative_int, Hit=positive_int, Ended=positive_int)
+    visible = row["VisibleSources"]
+    require(all(positive_int(i) for i in visible) and row["Gun"] not in visible
+            and row["CueSource"] in (visible or [0]) and row["Hit"] == row["Ended"] > row["Started"] + 1,
+            f"Hidden source or unconfirmed bearing for {name}")
+
+
+def verify_tactical_crest(row, name, seat):
+    verify_probe_facts(row, name, Seat=seat, Started=nonnegative_int, Acquired=positive_int, Launched=positive_int,
+                       Lost=positive_int, Settled=nonnegative_int, Before=nonnegative_int, GuardTarget=int,
+                       GuardFiring=int, Hidden=True, Ended=positive_int)
+    require(row["Started"] < row["Acquired"] < row["Launched"] < row["Lost"] < row["Ended"]
+            and row["GuardTarget"] < 0 and row["GuardFiring"] <= 0 and row["Settled"] == row["Before"],
+            f"Missing crest acquisition, fire or loss for {name}")
+
+
+def verify_tactical_volley(row, name, opening):
+    survive = name.endswith("/survives")
+    verify_probe_facts(row, name, Samples=list)
+    require(len(row["Samples"]) == len(TACTICAL_VOLLEY_RATES), f"Missing matched Watch rates for {name}")
+    reports = None
+    for speed, sample in zip(TACTICAL_VOLLEY_RATES, row["Samples"], strict=True):
+        require(type(sample) is dict, f"Invalid Watch sample for {name}")
+        verify_probe_facts(sample, name, Speed=speed, Started=297, Ended=300, HitCount=2,
+                           Lethal=0 if survive else 2, Repaired=2 if survive else 0, OwnedRepairs=list,
+                           Opening=archive_digest, Reports=archive_digest, HiddenInRain=True)
+        require(len(sample["OwnedRepairs"]) == 2
+                and all(type(count) is int and count == int(survive) for count in sample["OwnedRepairs"]),
+                f"Incorrect private repair settlement for {name}")
+        require(opening in (None, sample["Opening"]) and reports in (None, sample["Reports"]),
+                f"Watch opening or seat packets changed at another rate for {name}")
+        opening, reports = sample["Opening"], sample["Reports"]
+    return opening
+
+
+def verify_tactical_detail(selector, observations, result):
+    require(result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing executable Tactical result for {selector}")
+    names = TACTICAL_DETAIL_OUTCOMES[selector]
+    rows = probe_observations(observations, selector, *names)
+    spans = []
+    opening = None
+    for name, row in zip(names, rows, strict=True):
+        family, actor, *arm = name.split("/")
+        if family == "TacticalVolley":
+            opening = verify_tactical_volley(row, name, opening)
+            spans.extend((f"{name}/speed-{speed}", 3, None, None) for speed in TACTICAL_VOLLEY_RATES)
+            continue
+        seat = int(actor.removeprefix("seat-"))
+        if family == "TacticalSignals":
+            verify_tactical_signal(row, name, seat, *arm)
+            continue
+        if family == "TacticalScoutReports":
+            verify_tactical_scout(row, name, seat)
+            accepted, rejected = 6, 1
+        elif family == "TacticalFiringAngles":
+            verify_tactical_angle(row, name, seat, *arm)
+            accepted, rejected = 2, 0
+        elif family == "TacticalBearings":
+            verify_tactical_bearing(row, name, seat)
+            accepted, rejected = 1, 0
+        else:
+            verify_tactical_crest(row, name, seat)
+            accepted, rejected = 5, 2
+        spans.append((name, row["Ended"] - row["Started"], accepted, rejected))
+    measured = result.get("Spans", ())
+    require(result.get("SpanCount") == len(spans) and [row.get("Name") for row in measured] == [span[0] for span in spans]
+            and result.get("Complete") is bool(spans) and result.get("LiveTicks") == sum(row[1] for row in spans),
+            f"Missing, repeated or substituted Tactical span for {selector}")
+    for span, (name, ticks, accepted, rejected) in zip(measured, spans, strict=True):
+        verify_probe_facts(span, name, Name=name, LiveTicks=ticks, HeldSteps=0, ActorRows=positive_int, LiveUs=positive_int,
+                           AcceptedOrders=nonnegative_int if accepted is None else accepted,
+                           RejectedOrders=nonnegative_int if rejected is None else rejected)
+    if selector in TACTICAL_DETAIL_COUPLED:
+        return {"children": list(names)}
+    return {"observations": len(names)}
+
+
 def verify_span_outcomes(selector, observations, result):
     reason = f"Missing or changed executable result for {selector}"
     require(result.get("CaseId") == selector and result.get("Passed") is True, reason)
     if selector in SITING_OUTCOMES:
         return verify_siting_outcomes(selector, observations)
+    if selector in SERVICE_SPANS:
+        return verify_service_outcomes(selector, observations)
     names = tuple(predicate for _, predicate in OBSERVED_SPANS[selector])
     rows = probe_observations(observations, selector, *names)
     for name, row in zip(names, rows, strict=True):
@@ -1102,6 +1293,118 @@ def verify_span_outcomes(selector, observations, result):
             require(by_name[f"FieldAngles/moving/seat-{seat}"]["Damage"] == front,
                     f"Invalid moving armour damage for seat {seat}")
     return {"observations": len(rows)}
+
+
+def verify_service_outcomes(selector, observations):
+    names = SERVICE_PREDICATES[selector]
+    facts = dict(zip(names, probe_observations(observations, selector, *names), strict=True))
+    if selector == CIVIC_SERVICES:
+        for name, row in facts.items():
+            verify_civic_service(name, row)
+        return {"observations": len(names)}
+    for name, row in facts.items():
+        verify_far_shore_service(name, row)
+    for seat in (0, 1):
+        for kind, postures in FAR_SHORE_INCOMING:
+            rows = [facts[f"Incoming/seat-{seat}/{kind}/{posture}"] for posture in postures]
+            first, second, third = (row["Damage"] for row in rows)
+            guard = rows[0]["CoverGuard"]
+            require(all(row["CoverGuard"] == guard for row in rows),
+                    f"Changed cover rule between {kind} arms for seat {seat}")
+            if kind == "Worker":
+                require(second == max(1, (first * (100 - guard) + 50) // 100) and third == first,
+                        f"Invalid worker cover damage for seat {seat}")
+            else:
+                require(first < second and first == third, f"Invalid {kind} cover damage for seat {seat}")
+    return {"observations": len(names), "children": list(FAR_SHORE_SERVICE_COUPLED)}
+
+
+def verify_civic_service(name, row):
+    method, seat, *mode = name.split("/")
+    match method:
+        case "CivicBuilders":
+            verify_probe_facts(row, name, Independent=mode == ["independent"],
+                               Hall=positive_int, Clinic=positive_int, Crews=3)
+            require(row["Hall"] != row["Clinic"], f"Reused service site identity for {name}")
+        case "CivicPriority":
+            verify_probe_facts(row, name, LostDebt=1, RebuiltDebt=1, FinalDebt=0, Online=True)
+        case "CivicPower":
+            branch = int(mode[0])
+            verify_probe_facts(row, name, Doctrine=branch, BeforeCharge=nonnegative_int,
+                               ClinicPower=positive_int, ReplacementCharge=0)
+            require(row["BeforeCharge"] == (0 if branch == 1 else 8 * row["ClinicPower"]),
+                    f"Changed clinic charge for {name}")
+        case "CivicSharing":
+            verify_probe_facts(row, name, Partner=0, Online=True, Mode="None")
+        case "CivicReserve":
+            verify_probe_facts(row, name, InitialStock=nonnegative_int, HeldStock=nonnegative_int,
+                               Paid=positive_int, FinalStock=nonnegative_int, Held="Budget", Final="Ready")
+            require(row["InitialStock"] == row["HeldStock"] and
+                    row["InitialStock"] - row["FinalStock"] == (1 if mode == ["Clinic"] else 2) * row["Paid"],
+                    f"Changed actual reserve payment for {name}")
+        case "CivicWard":
+            verify_probe_facts(row, name, Left=4, Right=4, Deployed=False, Fitted=True)
+        case "CivicCradle":
+            verify_probe_facts(row, name, Evacuated=1, Residents=0, Guest=positive_int,
+                               Lineage=positive_int, Rescued=4)
+            require(row["Guest"] == row["Lineage"], f"Changed evacuated guest for {name}")
+        case "CivicBailiff":
+            verify_probe_facts(row, name, Source=positive_int, Captured=positive_int, Seat=int(seat[-1]),
+                               Health=12, Members=1, Before=nonnegative_int, After=nonnegative_int, Fee=positive_int)
+            require(row["Source"] != row["Captured"] and row["Before"] - row["After"] == row["Fee"],
+                    f"Duplicate or unpaid civic transfer for {name}")
+        case "CivicHallExit":
+            verify_probe_facts(row, name, Id=positive_int, State="Move", Blocks=False)
+        case _:
+            raise ValueError(f"Unknown civic service observation {name}")
+
+
+def verify_far_shore_service(name, row):
+    method, *mode = name.split("/")
+    match method:
+        case "SweepAim":
+            fog = mode == ["fog-on"]
+            verify_probe_facts(row, name, Fog=fog, Focus=positive_int, Armed=positive_int, First=positive_int,
+                               Scout=positive_int, Selections=list, Visits=positive_int, Full=positive_int)
+            focus, armed, first, scout = (row[k] for k in ("Focus", "Armed", "First", "Scout"))
+            selections = [focus, 0, armed, first, 0, first if fog else scout, first]
+            require(len({focus, armed, first, scout}) == 4 and row["Visits"] < row["Full"] and
+                    all(nonnegative_int(x) for x in row["Selections"]) and row["Selections"] == selections,
+                    f"Changed sweep aim or candidate coverage for {name}")
+        case "FixedMapReserve":
+            verify_probe_facts(row, name, Admitted=False, FixedEligible=False,
+                               LiveEligible=True, FreePlacement=False)
+        case "ColdWorks":
+            verify_probe_facts(row, name, Online=True, Committed=True, Delivered=0, Cargo=0,
+                               VeteranTicks=positive_int, NoviceTicks=positive_int, PeerX=0, PeerY=0)
+            require(row["NoviceTicks"] == 2 * row["VeteranTicks"], f"Changed qualified survey duration for {name}")
+        case "HeatAndDuty":
+            verify_probe_facts(row, name, LightDoctrine=1, LightDuty=positive_int,
+                               HeavyDuty=positive_int, BaseDuty=positive_int, Cooling=1, Deployed=False)
+            require(row["LightDuty"] == row["BaseDuty"] < row["HeavyDuty"], f"Changed kiln duty for {name}")
+        case "ComputeLimited":
+            verify_probe_facts(row, name, ComputeDemand=positive_int, TrainCompute=positive_int,
+                               Running=0, Released=1)
+            require(row["ComputeDemand"] == 2 * row["TrainCompute"], f"Changed compute allocation for {name}")
+        case "WorkshopAid":
+            verify_probe_facts(row, name, Health=positive_int, Maximum=positive_int,
+                               Paid=positive_int, Quoted=positive_int, Repaired=5)
+            require(row["Health"] == row["Maximum"] and row["Paid"] == row["Quoted"],
+                    f"Incomplete or unpaid workshop repair for {name}")
+        case "Incoming":
+            verify_probe_facts(row, name, Source=positive_int, Firer=positive_int,
+                               Covered=mode[-1] in ("deployed", "planted", "stacked"), Damage=nonnegative_int,
+                               CoverGuard=lambda x: nonnegative_int(x) and x <= 100)
+            require(row["Source"] == row["Firer"], f"Wrong incoming fire source for {name}")
+        case "SweepPass":
+            verify_probe_facts(row, name, First=positive_int, Second=positive_int,
+                               ExpectedFirst=positive_int, ExpectedSecond=positive_int,
+                               EnemyTarget=0, EnemyPartner=0, Heat=positive_int, Mode="None")
+            require(row["First"] != row["Second"] and
+                    (row["First"], row["Second"]) == (row["ExpectedFirst"], row["ExpectedSecond"]),
+                    f"Changed moving sweep targets for {name}")
+        case _:
+            raise ValueError(f"Unknown Far Shore service observation {name}")
 
 
 def verify_siting_outcomes(selector, observations):

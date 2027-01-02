@@ -18,6 +18,98 @@ INCOMPATIBLE = ("Crossing HDR target=CG-9 capability=unsupported environment=una
                 "refreshHz=60 refreshSource=window generation=3\n")
 
 
+class ServiceOutcomeEvidence(unittest.TestCase):
+    @staticmethod
+    def civic():
+        rows = []
+        for seat in (0, 1):
+            rows += [
+                (f"CivicBuilders/seat-{seat}/household", dict(Independent=False, Hall=7, Clinic=6, Crews=3)),
+                (f"CivicBuilders/seat-{seat}/independent", dict(Independent=True, Hall=9, Clinic=8, Crews=3)),
+                (f"CivicPriority/seat-{seat}", dict(LostDebt=1, RebuiltDebt=1, FinalDebt=0, Online=True)),
+                (f"CivicPower/seat-{seat}/1", dict(Doctrine=1, BeforeCharge=0, ClinicPower=2, ReplacementCharge=0)),
+                (f"CivicPower/seat-{seat}/2", dict(Doctrine=2, BeforeCharge=16, ClinicPower=2, ReplacementCharge=0)),
+                (f"CivicSharing/seat-{seat}", dict(Partner=0, Online=True, Mode="None")),
+                (f"CivicReserve/seat-{seat}/Clinic", dict(InitialStock=100, HeldStock=100, Paid=20,
+                                                        FinalStock=80, Held="Budget", Final="Ready")),
+                (f"CivicReserve/seat-{seat}/Ward", dict(InitialStock=100, HeldStock=100, Paid=20,
+                                                       FinalStock=60, Held="Budget", Final="Ready")),
+                (f"CivicWard/seat-{seat}", dict(Left=4, Right=4, Deployed=False, Fitted=True)),
+                (f"CivicCradle/seat-{seat}", dict(Evacuated=1, Residents=0, Guest=11, Lineage=11, Rescued=4)),
+                (f"CivicBailiff/seat-{seat}", dict(Source=12, Captured=13, Seat=seat, Health=12, Members=1,
+                                                  Before=100, After=70, Fee=30)),
+                (f"CivicHallExit/seat-{seat}", dict(Id=14, State="Move", Blocks=False)),
+            ]
+        return rows
+
+    @staticmethod
+    def far_shore():
+        rows = [
+            (f"SweepAim/fog-{label}", dict(Fog=fog, Focus=11, Armed=12, First=13, Scout=14,
+                                           Selections=[11, 0, 12, 13, 0, target, 13], Visits=4, Full=20))
+            for label, fog, target in (("off", False, 14), ("on", True, 13))
+        ]
+        for seat in (0, 1):
+            rows += [
+                (f"FixedMapReserve/seat-{seat}", dict(Admitted=False, FixedEligible=False,
+                                                     LiveEligible=True, FreePlacement=False)),
+                (f"ColdWorks/seat-{seat}", dict(Online=True, Committed=True, Delivered=0, Cargo=0,
+                                              VeteranTicks=6, NoviceTicks=12, PeerX=0, PeerY=0)),
+                (f"HeatAndDuty/seat-{seat}", dict(LightDoctrine=1, LightDuty=30, HeavyDuty=36,
+                                                BaseDuty=30, Cooling=1, Deployed=False)),
+                (f"ComputeLimited/seat-{seat}", dict(ComputeDemand=4, TrainCompute=2, Running=0, Released=1)),
+                (f"WorkshopAid/seat-{seat}", dict(Health=40, Maximum=40, Paid=6, Quoted=6, Repaired=5)),
+            ]
+            for kind, arms in (("Worker", (("exposed", 50, False), ("deployed", 40, True), ("moving", 50, False))),
+                               ("Patrol", (("planted", 16, True), ("exposed", 20, False), ("stacked", 16, True))),
+                               ("Heavy", (("planted", 8, True), ("exposed", 12, False), ("stacked", 8, True)))):
+                rows.extend((f"Incoming/seat-{seat}/{kind}/{posture}",
+                             dict(Source=19, Firer=19, Covered=covered, Damage=damage, CoverGuard=20))
+                            for posture, damage, covered in arms)
+            rows.append((f"SweepPass/seat-{seat}", dict(First=21, Second=22, ExpectedFirst=21, ExpectedSecond=22,
+                                                      EnemyTarget=0, EnemyPartner=0, Heat=6, Mode="None")))
+        return rows
+
+    def test_service_tickets_bind_current_typed_outcomes_and_reject_substitution(self):
+        import scenario
+
+        for selector, rows, count in ((evidence.CIVIC_SERVICES, self.civic(), 24),
+                                      (evidence.FAR_SHORE_SERVICES, self.far_shore(), 10)):
+            with self.subTest(selector=selector):
+                metric = {"CaseId": selector, "Passed": True}
+                metrics = {selector.casefold(): metric}
+                boundaries = [(selector, True, 1)]
+                facts = {(selector, name): row for name, row in rows}
+                claims = {}
+                outcome = scenario.assertion_results(metrics, facts, ["original prose"], boundaries, claims)
+                self.assertEqual(outcome, scenario.assertion_results(metrics, facts, ["rewritten prose"], boundaries))
+                children = claims[selector].get("children", ())
+                self.assertEqual(len(children), len(rows) - count)
+                self.assertTrue(set(children).isdisjoint(name for _, name in evidence.SERVICE_SPANS[selector]))
+                for altered in (rows[1:], rows + rows[:1], [(rows[1][0], rows[0][1]), *rows[1:]]):
+                    with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+                        evidence.verify_observations(selector, altered, metric)
+                with self.assertRaisesRegex(ValueError, "Missing or changed executable result"):
+                    evidence.verify_observations(selector, rows, {"CaseId": selector + ".other", "Passed": True})
+                failed = {selector.casefold(): {**metric, "Passed": False}}
+                self.assertEqual(scenario.assertion_results(failed, facts, ["PASS"], [(selector, False, 1)]), [])
+
+    def test_service_tickets_reject_wrong_credit_privacy_and_cover_relations(self):
+        for selector, rows, name, key, value, cause in (
+            (evidence.CIVIC_SERVICES, self.civic(), "CivicReserve/seat-1/Ward", "FinalStock", 80, "reserve payment"),
+            (evidence.CIVIC_SERVICES, self.civic(), "CivicCradle/seat-1", "Lineage", 12, "evacuated guest"),
+            (evidence.FAR_SHORE_SERVICES, self.far_shore(), "FixedMapReserve/seat-0", "Admitted", True, "Admitted observation"),
+            (evidence.FAR_SHORE_SERVICES, self.far_shore(), "FixedMapReserve/seat-1", "FixedEligible", True, "FixedEligible observation"),
+            (evidence.FAR_SHORE_SERVICES, self.far_shore(), "ColdWorks/seat-1", "PeerX", 1, "PeerX observation"),
+            (evidence.FAR_SHORE_SERVICES, self.far_shore(), "Incoming/seat-0/Worker/moving", "Damage", 40, "worker cover"),
+            (evidence.FAR_SHORE_SERVICES, self.far_shore(), "SweepAim/fog-on", "Selections",
+             [11, 0, 12, 13, 0, 14, 13], "sweep aim"),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, cause):
+                altered = [(predicate, {**row, key: value} if predicate == name else row) for predicate, row in rows]
+                evidence.verify_observations(selector, altered, {"CaseId": selector, "Passed": True})
+
+
 class ReachCommandEvidence(unittest.TestCase):
     def test_opening_requires_each_pair_and_the_detached_control(self):
         selector = "REACH.DuelChecks.CommandOpeningFirstCustodians"
@@ -413,6 +505,135 @@ class CarryingEvidence(unittest.TestCase):
         for invalid in (spans[::-1], spans[:-1], [spans[0], spans[0], *spans[2:]]):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 evidence.verify_observations(selector, [(name, row)], self.metric(selector, invalid))
+
+
+class TacticalDetailEvidence(unittest.TestCase):
+    @staticmethod
+    def metric(selector, *slices):
+        spans = [dict(Name=name, LiveTicks=ticks, LiveUs=100, HeldSteps=0, ActorRows=90,
+                      AcceptedOrders=accepted, RejectedOrders=rejected)
+                 for name, ticks, accepted, rejected in slices]
+        return dict(CaseId=selector, Passed=True, Complete=bool(spans), SpanCount=len(spans),
+                    LiveTicks=sum(span["LiveTicks"] for span in spans), Spans=spans)
+
+    def test_tactical_binds_the_40_frozen_uncovered_predicates(self):
+        import json
+        from pathlib import Path
+
+        catalogue = json.loads(Path(__file__).with_name("checkout_inventory.json").read_text())
+        root = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
+        _, eligible, direct = next(row for row in catalogue["reviewedGameplayDue"]["unbound"] if row[0] == root)
+        expected = {name for name in eligible + direct
+                    if name.startswith(("TacticalSignals/", "TacticalScoutReports/", "TacticalCrests/",
+                                        "TacticalBearings/", "TacticalFiringAngles/", "TacticalVolley/"))}
+        seen = set()
+        for selector, names in evidence.TACTICAL_DETAIL_OUTCOMES.items():
+            with self.subTest(selector=selector):
+                self.assertTrue(evidence.observed_case(selector))
+                self.assertTrue(seen.isdisjoint(names))
+                seen.update(names)
+                with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted observations"):
+                    evidence.verify_observations(selector, [], self.metric(selector))
+        self.assertEqual(seen, expected)
+        self.assertEqual(len(seen), 40)
+        self.assertEqual(sum(map(len, evidence.TACTICAL_DETAIL_SPANS.values())), 32)
+        self.assertEqual(sum(map(len, evidence.TACTICAL_DETAIL_COUPLED.values())), 8)
+
+    def test_tactical_signals_reject_receipt_and_timing_substitutions(self):
+        selector = "RIDGE_ROLES.DuelChecks.TacticalSignals"
+        rows = []
+        for seat, direction in ((0, "E"), (1, "W")):
+            base = f"TacticalSignals/seat-{seat}"
+            rows.extend(((base + "/disrupt-off", dict(Seat=seat, Emitter=51, Decoy=52, Jammer=0,
+                         Disclosed=True, Picked=52, Recovered=None, InvalidEmitters=None)),
+                         (base + "/disrupt-on", dict(Seat=seat, Emitter=51, Decoy=52, Jammer=51,
+                          Disclosed=False, Picked=51, Recovered=True, InvalidEmitters=4)),
+                         (base + "/heard-off", dict(Seat=seat, Cues=0, AddedBytes=0, Bearing=None, Revealed=False)),
+                         (base + "/heard-on", dict(Seat=seat, Cues=1, AddedBytes=5, Bearing=direction, Revealed=False))))
+        valid = self.metric(selector)
+        self.assertEqual(evidence.verify_observations(selector, rows, valid)["children"],
+                         [name for name, _ in rows])
+        for bad in (rows[:-1], rows[::-1], [rows[0], *rows[:-1]]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, bad, valid)
+        for index, field, value in ((1, "Jammer", 52), (3, "Bearing", "W"), (7, "AddedBytes", 9)):
+            name, facts = rows[index]
+            bad = [*rows[:index], (name, dict(facts, **{field: value})), *rows[index + 1:]]
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, bad, valid)
+        with self.assertRaisesRegex(ValueError, "Tactical span"):
+            evidence.verify_observations(selector, rows, self.metric(selector, (rows[0][0], 1, 1, 0)))
+
+    def test_tactical_volley_matches_rates_without_counting_prepared_ticks(self):
+        selector = "RIDGE_ROLES.DuelChecks.TacticalVolley"
+        rows, spans = [], []
+        for survive in (False, True):
+            name = "TacticalVolley/" + ("survives" if survive else "lethal")
+            samples = [dict(Speed=speed, Started=297, Ended=300, HitCount=2, Lethal=0 if survive else 2,
+                            Repaired=int(survive) * 2, OwnedRepairs=[int(survive)] * 2, Opening="a" * 64,
+                            Reports=("1" if survive else "2") * 64, HiddenInRain=True)
+                       for speed in (10, 37, 80)]
+            rows.append((name, {"Samples": samples}))
+            spans.extend((f"{name}/speed-{speed}", 3, 0, 0) for speed in (10, 37, 80))
+        valid = self.metric(selector, *spans)
+        self.assertEqual(evidence.verify_observations(selector, rows, valid), {"observations": 2})
+        self.assertEqual(evidence.survey_recording_count(selector, {}), 12)
+        name, facts = rows[1]
+        first, second, third = facts["Samples"]
+        for bad in ([first, third], [first, first, third], [first, dict(second, Opening="b" * 64), third],
+                    [first, second, dict(third, Reports="3" * 64)], [first, second, dict(third, OwnedRepairs=[2, 0])]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, [rows[0], (name, {"Samples": bad})], valid)
+        name, _, accepted, rejected = spans[0]
+        with self.assertRaisesRegex(ValueError, "Tactical span"):
+            evidence.verify_observations(selector, rows, self.metric(selector, (name, 300, accepted, rejected), *spans[1:]))
+
+    def test_tactical_scout_and_angles_keep_observation_and_impact_distinct(self):
+        selector = "RIDGE_ROLES.DuelChecks.TacticalScoutReports"
+        checks = [dict(Tick=tick, Active=active, Radius=radius, TargetRadius=radius, Visible=seen, Reported=seen)
+                  for tick, active, radius, seen in ((1, False, 10000, False), (1, True, 13000, False),
+                      (1, True, 13000, True), (1, False, 10000, False), (1, False, 10000, False),
+                      (301, True, 6500, False), (1201, True, 13000, True))]
+        rows = [(f"TacticalScoutReports/seat-{seat}", dict(Seat=seat, Started=1, Ended=1201, WeatherTicks=300,
+                 EnemyRadius=0, Optics=16000, Checks=checks)) for seat in (0, 1)]
+        timing = self.metric(selector, *((name, 1200, 6, 1) for name, _ in rows))
+        self.assertEqual(evidence.verify_observations(selector, rows, timing), {"observations": 2})
+        name, facts = rows[0]
+        altered = [*checks[:5], dict(checks[5], Reported=True), checks[6]]
+        with self.assertRaisesRegex(ValueError, "Invalid Reported"):
+            evidence.verify_observations(selector, [(name, dict(facts, Checks=altered)), rows[1]], timing)
+
+        cases = (("ordinary", "edge", "front", 1, True, 60, 15),
+                 ("stacked", "edge", "front", 1, True, 0, 0),
+                 ("ordinary", "open", "side", 0, False, 100, 25),
+                 ("stacked", "edge", "rear", -1, True, 55, 14))
+        for preset, terrain, side, sector, covered, percent, damage in cases:
+            name = f"TacticalFiringAngles/seat-0/{preset}/{terrain}/{side}"
+            row = dict(Seat=0, Sector=sector, Covered=covered, Percent=percent, Raw=25, Damage=damage, Lost=damage,
+                       Outcome="ZeroHull" if not damage else "Hull", Started=1, Launch=2, Hit=8, Ended=8)
+            with self.subTest(name=name):
+                evidence.verify_tactical_angle(row, name, 0, preset, terrain, side)
+                for altered in (dict(row, Hit=2), dict(row, Sector=2), dict(row, Lost=damage + 1)):
+                    with self.assertRaises(ValueError):
+                        evidence.verify_tactical_angle(altered, name, 0, preset, terrain, side)
+
+    def test_tactical_crest_and_bearing_keep_real_arrival_binding(self):
+        for family, facts, counts in (("TacticalCrests", dict(
+                Started=1, Acquired=5, Launched=10, Lost=15, Settled=8, Before=8, GuardTarget=-1,
+                GuardFiring=0, Hidden=True, Ended=22), (5, 2)),
+                ("TacticalBearings", dict(Started=1, Ended=10, Hit=10, Gun=21, Source=-1, Damage=5,
+                Hidden=True, LaunchSerial=0, CollapsedOrigin=True, CueSource=7, CueSector=0, VisibleSources=[7]),
+                (1, 0))):
+            with self.subTest(family=family):
+                selector = "RIDGE_ROLES.DuelChecks." + family
+                rows = [(f"{family}/seat-{seat}", dict(facts, Seat=seat)) for seat in (0, 1)]
+                spans = [(name, facts["Ended"] - facts["Started"], *counts) for name, _ in rows]
+                valid = self.metric(selector, *spans)
+                self.assertEqual(evidence.verify_observations(selector, rows, valid), {"observations": 2})
+                name, row = rows[1]
+                for changed in (dict(row, Seat=0), dict(row, Hidden=False), dict(row, Ended=23)):
+                    with self.assertRaises(ValueError):
+                        evidence.verify_observations(selector, [rows[0], (name, changed)], valid)
 
 
 class DrillEvidence(unittest.TestCase):

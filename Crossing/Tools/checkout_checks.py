@@ -15,12 +15,14 @@ import time
 import affected
 import checks
 from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
+                              TACTICAL_DETAIL_SPANS, TACTICAL_DETAIL_COUPLED,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, observed_target_case,
                               ARCHIVE_ASYNC, ARCHIVE_ASYNC_OWNER,
                               LEGAL_EXPLORE, LEGAL_EXPLORE_OWNER, LEGAL_EXPLORE_CHILDREN,
                               WATCH_PRESSURE, WATCH_PRESSURE_OWNER, WATCH_PRESSURE_CHILDREN,
                               FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES, TRAIL_GROUPS,
                               SITING_ROOT, SITING_SPANS, SITING_COUPLED, SITING_BANK,
+                              SERVICE_SPANS, FAR_SHORE_SERVICES, FAR_SHORE_SERVICE_COUPLED,
                               TRAIL_PROBE_PREDICATES, TRAIL_PROBE_SPANS, TRAIL_PROBE_DIRECT, TRAIL_PROBE_COUPLED,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES, SIGHT_ROSTER_DIRECT,
@@ -261,8 +263,12 @@ STANDING_DIRECT = {key: selector for selector, (key, spans) in STANDING_CONTRACT
 
 
 def shared_span_owners(selector):
+    if selector in TACTICAL_DETAIL_SPANS:
+        return TACTICAL_DETAIL_SPANS[selector]
     if selector in SITING_SPANS:
         return SITING_SPANS[selector]
+    if selector in SERVICE_SPANS:
+        return SERVICE_SPANS[selector]
     if selector in ENDINGS_OWNERS:
         return ENDINGS_OWNERS[selector]
     if selector in STANDING_CONTRACTS:
@@ -380,12 +386,14 @@ COUPLED_CHILDREN = {
 # Only these leaves of each larger owner share an invocation. Each leaf
 # must prove its own ordered predicates without claiming a clock per arm.
 COUPLED_PROBES = {
+    TACTICAL_ROOT: TACTICAL_DETAIL_COUPLED,
     FOCUS_GAMEPLAY_ROOT: RIDGE_FOCUS_COUPLED,
     REACH_ROOT: REACH_COUPLED,
     **{f"case:public/SCENARIOS/{selector.split('.', 1)[1]}": {selector: names}
        for selector, names in MIXED_SCENARIO_CONTROLS.items()},
     TRAIL_ROOT: TRAIL_PROBE_COUPLED,
     SITING_ROOT: {SITING_BANK: SITING_COUPLED},
+    "case:public/" + FAR_SHORE_SERVICES.replace(".", "/", 1): {FAR_SHORE_SERVICES: FAR_SHORE_SERVICE_COUPLED},
 }
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
 ACTIVE_ROSTER_SEAT_CASES = {
@@ -686,17 +694,32 @@ def reviewed_gameplay(catalogue, admissions):
                       and all((ROSTER_AI_ROOT, arm) not in roster_ai for name, arms in ROSTER_AI_ARMS.items()
                               for arm in arms if arm != name),
                       "Missing, split or reclassified original roster AI predicate")
-    short_partitions = {FIELD_ANGLES: FIELD_ANGLE_SPANS, **LIVE_OPENING_SPANS}
-    eligible_partitions = {WORKS_RECOVERY: WORKS_RECOVERY_SPANS, **DOCTRINE_SPANS, **SITING_SPANS}
+    short_tactical = {key: members for key, members in TACTICAL_DETAIL_SPANS.items()
+                      if key.endswith((".TacticalFiringAngles", ".TacticalBearings"))}
+    short_partitions = {FIELD_ANGLES: FIELD_ANGLE_SPANS, **LIVE_OPENING_SPANS, **short_tactical}
+    eligible_partitions = {WORKS_RECOVERY: WORKS_RECOVERY_SPANS, **DOCTRINE_SPANS,
+                           **SITING_SPANS, **SERVICE_SPANS,
+                           **{k: v for k, v in TACTICAL_DETAIL_SPANS.items() if k not in short_tactical}}
+    service_roots = {root for owners in SERVICE_SPANS.values() for root, _ in owners}
     reviewed_partitions = {key: selector for selector, owners in
                            (short_partitions | eligible_partitions).items() for key in owners}
     expected_classes = {key: (short if selector in short_partitions else eligible)
                         for key, selector in reviewed_partitions.items()}
+    expected_service_children = {(root, name) for root in service_roots
+                                 for names in COUPLED_PROBES.get(root, {}).values() for name in names}
+    workspace.require({(root, name) for root, name, kind in additional
+                       if (root, name) in expected_service_children and kind == short} == expected_service_children
+                      and not any((root, name) in expected_service_children and kind != short
+                                  for root, name, kind in additional),
+                      "Missing or reclassified original coupled service assertion")
     observed_classes = {(root, name): kind for root, name, kind in additional
                         if (root == FOCUS_GAMEPLAY_ROOT and name.startswith(("FieldAngles/", "CheckAllDoctrines/"))
                             or root == REACH_ROOT and name.startswith(("LiveOpening/", "WorksRecoveryEdges/"))
                             or root == SITING_ROOT and name.startswith(("FreeSites/PaidDeploymentLots/",
-                                "FreeSites/AutonomousSites/", "FreeSupply/", "FreeCampus/", "FreeBankChecks/FieldAndExtras/")))}
+                                "FreeSites/AutonomousSites/", "FreeSupply/", "FreeCampus/", "FreeBankChecks/FieldAndExtras/"))
+                            or root == TACTICAL_ROOT and name.startswith(("TacticalScoutReports/", "TacticalCrests/",
+                                "TacticalVolley/", "TacticalBearings/", "TacticalFiringAngles/"))
+                            or root in service_roots and (root, name) not in expected_service_children)}
     workspace.require(observed_classes == expected_classes, "Missing or reclassified original timed gameplay case")
     standing = {(root, name): kind for root, name, kind in additional
                 if root == FOCUS_GAMEPLAY_ROOT and name.startswith("StandingChecks/")}
@@ -834,7 +857,8 @@ def reviewed_gameplay(catalogue, admissions):
         if (root, name) in reviewed_partitions:
             selector = reviewed_partitions[root, name]
             suffix = selector.split(".", 1)[1]
-            workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
+            expansion = catalogue["managedProbeChildren"].get(owner, (owner,) if selector in SERVICE_SPANS else ())
+            workspace.require(expansion.count(suffix) == 1,
                               f"Unregistered reviewed gameplay selector for {root}/{name}")
             expected.append((root, name, selector))
             continue
@@ -967,7 +991,7 @@ def reviewed_gameplay(catalogue, admissions):
     identities = {(root, name) for root, name, _ in cases}
     for owner, probes in COUPLED_PROBES.items():
         _, provider, parent = owner.split("/")
-        expansion = catalogue["managedProbeChildren"].get(parent, ())
+        expansion = catalogue["managedProbeChildren"].get(parent, (parent,) if owner in service_roots else ())
         for ticket, expected in probes.items():
             children = {(owner, name) for name in expected}
             suite, _, suffix = ticket.partition(".")
@@ -1429,6 +1453,12 @@ def verify_partition_transitions(selector, owners, by_name):
             else:
                 require_span(span)
         return
+    if selector in SERVICE_SPANS:
+        for name, span in by_name.items():
+            workspace.require(span["ActorRows"] > 0 and span["AcceptedOrders"] > 0,
+                              f"Missing occupied service transition for {name}")
+            require_span(span)
+        return
     if selector == LAND_ADMISSION:
         require_span(by_name["evacuation-and-paid-ticket"], ticks=1, accepted=2, rejected=0)
         return
@@ -1546,6 +1576,10 @@ def verify_partition_transitions(selector, owners, by_name):
         workspace.require(span["ActorRows"] > 0, f"Missing occupied flight or Trail transition for {selector}")
         return
 
+    if selector in TACTICAL_DETAIL_SPANS:
+        for name, span in by_name.items():
+            require_span(span, ticks=3 if name.startswith("TacticalVolley/") else None)
+        return
     if selector == TACTICAL_GROUP:
         for (_, predicate), (name,) in owners.items():
             span = by_name[name]

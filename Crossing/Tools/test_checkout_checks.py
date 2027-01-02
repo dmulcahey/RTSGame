@@ -415,7 +415,18 @@ class Dispatch(unittest.TestCase):
                          "SITING.DuelChecks.SiteTrial.FreeSupply")
         self.assertEqual(cases["SITING/DuelChecks.SiteTrial", "FreeBankChecks/CompetingLandings/0"]["assertedWith"],
                          "SITING.DuelChecks.SiteTrial.FreeBankChecks")
-        self.assertEqual(cases["RIDGE_ROLES/DuelChecks.TacticalIntegration", "TacticalVolley/lethal"]["execution"], "unbound")
+        tactical = "RIDGE_ROLES/DuelChecks.TacticalIntegration"
+        for outcome in ("lethal", "survives"):
+            volley = cases[tactical, "TacticalVolley/" + outcome]
+            self.assertEqual((volley["selector"], volley["execution"]),
+                             ("RIDGE_ROLES.DuelChecks.TacticalVolley", "not-selected"))
+            self.assertNotIn("assertedWith", volley)
+        substituted = deepcopy(catalogue)
+        lethal = next(row for row in substituted["reviewedGameplayDue"]["childSelectors"]
+                      if row[:2] == ["case:public/" + tactical, "TacticalVolley/lethal"])
+        lethal[2] = "RIDGE_ROLES.DuelChecks.TacticalCrests"
+        with self.assertRaisesRegex(ValueError, "misbound reviewed gameplay case selector"):
+            checkout.inventory(substituted, catalogue["inventory"])
 
         bindings = catalogue["reviewedGameplayDue"]["childSelectors"]
         first, second = [index for index, (root, _, _) in enumerate(bindings)
@@ -481,13 +492,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1099, 474), (emitted, 1129, 444)):
+        for state, exact, unbound in ((original, 1165, 378), (emitted, 1195, 348)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1725, 1141, 584))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 152)
+            self.assertEqual(report["coupledAssertionBindings"], 182)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -508,7 +519,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1099 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1165 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.

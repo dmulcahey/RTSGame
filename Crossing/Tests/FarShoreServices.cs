@@ -95,6 +95,7 @@ namespace Crossing
                     throw new InvalidOperationException("Stale sweep selection escaped detection");
                 PrepareCandidates(Phase);
                 var sight=Config.Fog ? new uint[grid.Words] : null;
+                var selections=new System.Collections.Generic.List<int>();
                 void Compare(FirePolicy fire,int partner,Unit? expected,int cooldown=0)
                 {
                     gun.Fire=fire;
@@ -110,6 +111,7 @@ namespace Crossing
                         next!=(cooldown==0 && full!=null ? full.Id : partner))
                         throw new InvalidOperationException($"Sweep fog={Config.Fog} fire={fire} last={partner} " +
                             $"expected={expected?.Id} full={full?.Id} indexed={indexed?.Id} next={gun.Detail.Partner}");
+                    selections.Add(indexed?.Id ?? 0);
                 }
                 Compare(FirePolicy.Hold,0,focus);
                 Compare(FirePolicy.Hold,focus.Id,null);
@@ -126,6 +128,10 @@ namespace Crossing
                 int visits=0;
                 while(scan.Next()>=0) ++visits;
                 if(visits==0 || visits>=units.Count) throw new InvalidOperationException("Sweep did not prune the roster");
+                Scenario.ObserveOutcome($"SweepAim/fog-{(Config.Fog ? "on" : "off")}", new {
+                    Config.Fog, Focus = focus.Id, Armed = armed.Id, First = first.Id, Scout = scout.Id,
+                    Selections = selections, Visits = visits, Full = units.Count
+                }, DuelChecks.FarShoreServicesCase);
                 Console.WriteLine($"Sweep candidate visits fog={Config.Fog} full={units.Count} indexed={visits}");
             }
             finally { EnterPhase(RidgePhase.Idle); }
@@ -134,6 +140,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal const string FarShoreServicesCase = "RIDGE_ROLES.DuelChecks.FarShoreServices";
+
         private static (int X,int Y) KilnGround(DuelView v) => CivicGround(v,22000,18000,
             (Hull.Workshop,-12500,0),(Hull.Workshop,12500,0),(Hull.Depot,-10000,21000),
             (Hull.Radiator,10000,21000),(Hull.Workshop,0,0));
@@ -157,10 +165,10 @@ namespace Crossing
             {
                 int rival=1-seat;
                 var board=ShopSurvey(seat);
-                Duel Start(RidgeConfig? rules=null,bool free=true)
+                Duel Start(RidgeConfig? rules=null)
                 {
                     var d=Scenario.Open(Arena.Ridge,seat==0 ? Side.FarShore : Side.Custodians,
-                        seat==1 ? Side.FarShore : Side.Custodians,rules ?? cfg,false,board,0,freePlacement:free);
+                        seat==1 ? Side.FarShore : Side.Custodians,rules ?? cfg,false,board);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Far Shore readiness");
                     return d;
                 }
@@ -206,14 +214,30 @@ namespace Crossing
                         $"Seat {seat} cannot {op} {actor.Kind} {id} against {target} at {d.Tick} · {reason}");
                 }
 
-                var fixedMap=Start(free:false);
-                Require(!fixedMap.Apply(seat,Action(Own(fixedMap,seat,Hull.Base).Id,FieldOp.Recover)),
-                    "The reserve bypassed the free-placement roster");
+                // Non-deployment ground cannot open an occupied match. Check the startup
+                // refusal and the same reserve rule used by Operate without staging an illegal game.
                 var hq=Own(cold,seat,Hull.Base);
+                int pad=board.PairedHome(0,seat);
+                Require(board.AcceptsHome(pad),"Missing valid district on the fixed survey");
+                var fixedOpening=RidgeHomestead.Opening(board,seat,pad,cfg);
+                var fixedView=new DuelView { Seat=seat, Own=opening.Own, Layout=board,
+                    Config=cfg, HomeWorks=opening.HomeWorks, Units=opening.Units };
+                var reserveOrder=Action(hq.Id,FieldOp.Recover);
+                bool fixedEligible=RidgeActions.Need(fixedView,hq,reserveOrder)=="";
+                bool liveEligible=RidgeActions.Need(opening,hq,reserveOrder)=="";
+                Require(!board.FreePlacement && !fixedOpening.Allowed && !fixedEligible && liveEligible,
+                    "The reserve bypassed the free-placement roster");
+                Scenario.ObserveOutcome($"FixedMapReserve/seat-{seat}", new {
+                    Admitted = fixedOpening.Allowed, FixedEligible = fixedEligible,
+                    LiveEligible = liveEligible, board.FreePlacement
+                }, FarShoreServicesCase);
+                string coldCase=$"ColdWorks/seat-{seat}";
+                var coldGameplay=Scenario.TimedGameplay(cold,coldCase);
                 // Keep the capacity guard valid if a later carrier can house
                 // a Thimble. Today's transports cannot accept this chassis.
-                var occupied=cold.View(seat);
-                occupied.Residents=new[]{new Resident { Kind=Hull.Thimble, Host=hq.Id }};
+                var occupied=new DuelView { Seat=seat, Own=opening.Own, Layout=opening.Layout,
+                    Config=cfg, HomeWorks=opening.HomeWorks, Units=opening.Units,
+                    Residents=new[]{new Resident { Kind=Hull.Thimble, Host=hq.Id }} };
                 Require(RidgeActions.FarNeed(occupied,hq,FieldOp.Recover,0)!="","A housed surveyor was ignored");
                 var eyePoint=opening.HomeWorks.Door(board,seat);
                 int eye=cold.CivicFixture(rival,Hull.Worker,eyePoint.X,eyePoint.Y);
@@ -294,6 +318,7 @@ namespace Crossing
                 Do(cold,hauler,FieldOp.Recover);
                 Advance(cold,cfg.WorksSeat);
                 var rebuilt=cold.View(seat);
+                int recoveredCargo=Actor(cold,hauler).Cargo;
                 Require(rebuilt.HomeWorks.Online && rebuilt.HomeWorks.Committed && rebuilt.HomeWorks.Point(board,seat)==ring &&
                     rebuilt.HomeWorks.Rack==active.Rack && rebuilt.HomeWorks.Health==active.Max &&
                     rebuilt.Stock==cfg.StartAlloy-cfg.Price(Hull.Thimble) &&
@@ -339,7 +364,8 @@ namespace Crossing
                     cold.OpenForStage(hauler,x,y) && board.Grade(x-probe,y)!=board.Grade(x+probe,y));
                 cold.StageReach(hauler,slope);
                 Do(cold,hauler,FieldOp.Survey);
-                Require(Actor(cold,hauler).Veteran>0 && Actor(cold,hauler).Detail.Total==cfg.RepairTicks,
+                int veteranTicks=Actor(cold,hauler).Detail.Total;
+                Require(Actor(cold,hauler).Veteran>0 && veteranTicks==cfg.RepairTicks,
                     "Qualified operator did not survey a slope in one pass");
                 cold.StageFarDeparture(hauler);
                 Require(!RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y),"A dead surveyor still certified land");
@@ -348,7 +374,17 @@ namespace Crossing
                 Require(Actor(cold,novice).Veteran==0 && Actor(cold,novice).Detail.Total==2*cfg.RepairTicks,
                     "A replacement inherited the lost surveyor's qualification");
 
+                coldGameplay.Dispose();
+                Scenario.ObserveOutcome(coldCase, new {
+                    rebuilt.HomeWorks.Online, rebuilt.HomeWorks.Committed, rebuilt.Delivered,
+                    Cargo = recoveredCargo,
+                    VeteranTicks = veteranTicks, NoviceTicks = Actor(cold,novice).Detail.Total,
+                    PeerX = observed.Detail.SurveyX, PeerY = observed.Detail.SurveyY
+                }, FarShoreServicesCase);
+
                 var heat=Start();
+                string heatCase=$"HeatAndDuty/seat-{seat}";
+                var firstHeat=Scenario.TimedGameplay(heat,heatCase+"/production");
                 Anchor(heat);
                 // Use a real, clear service block. A radiator can cool
                 // remotely, a deployed comb must touch the working kiln.
@@ -382,17 +418,23 @@ namespace Crossing
                 int lab=Lab(heat);
                 Order(heat,seat,Maneuver.Research,lab,2);
                 Advance(heat,cfg.ProjectTicks(2));
-                Require(RidgeActions.FarDuty(heat.View(seat))>cfg.KilnDuty &&
+                int heavyDuty=RidgeActions.FarDuty(heat.View(seat));
+                Require(heavyDuty>cfg.KilnDuty &&
                     !heat.Apply(seat,new Directive(Maneuver.Research,lab,1)),"Footings lost their fixed duty choice");
                 heat.StageFarDeparture(lab);
                 Until(heat,2*cfg.KilnDuty,()=>Actor(heat,first).Detail.Charge>cfg.KilnDuty,
                     "Production did not sustain the longer duty after depot loss");
+                firstHeat.Dispose();
                 var light=Start();
                 int frameLab=Lab(light);
-                Order(light,seat,Maneuver.Research,frameLab,1);
-                Advance(light,cfg.ProjectTicks(1));
-                Require(light.View(seat).Doctrine==1 && RidgeActions.FarDuty(light.View(seat))==cfg.KilnDuty,
-                    "Light frames improved fixed duty");
+                using (Scenario.TimedGameplay(light,heatCase+"/alternate-doctrine"))
+                {
+                    Order(light,seat,Maneuver.Research,frameLab,1);
+                    Advance(light,cfg.ProjectTicks(1));
+                    Require(light.View(seat).Doctrine==1 && RidgeActions.FarDuty(light.View(seat))==cfg.KilnDuty,
+                        "Light frames improved fixed duty");
+                }
+                var resumedHeat=Scenario.TimedGameplay(heat,heatCase+"/refit");
                 var yardSite=new RidgeSite(Actor(heat,yard));
                 var service=yardSite.ExitAt(0,board.Scale.Service(Hull.Parasol));
                 int parasol=heat.CivicFixture(seat,Hull.Parasol,service.X,service.Y);
@@ -429,8 +471,18 @@ namespace Crossing
                 Require(Actor(heat,parasol).State==Work.Move && !Actor(heat,parasol).Detail.Deployed &&
                     RidgeActions.FarCooling(heat.View(seat))==1,"March left the cooling comb deployed");
 
+                resumedHeat.Dispose();
+                Scenario.ObserveOutcome(heatCase, new {
+                    LightDoctrine = light.View(seat).Doctrine, LightDuty = RidgeActions.FarDuty(light.View(seat)),
+                    HeavyDuty = heavyDuty, BaseDuty = cfg.KilnDuty,
+                    Cooling = RidgeActions.FarCooling(heat.View(seat)),
+                    Deployed = Actor(heat,parasol).Detail.Deployed
+                }, FarShoreServicesCase);
+
                 Require(cfg.TrySet(GridField("baseCompute"),1,out var shortGrid),"Grid fixture");
                 var limited=Start(shortGrid);
+                string computeCase=$"ComputeLimited/seat-{seat}";
+                var computeGameplay=Scenario.TimedGameplay(limited,computeCase);
                 Anchor(limited);
                 int running=Workshop(limited,-1);
                 int held=Workshop(limited,1);
@@ -448,11 +500,19 @@ namespace Crossing
                 Require(Actor(limited,running).Detail.Charge==0 && Actor(limited,held).Detail.Charge==1,
                     "An empty queue consumed a cooling or grid slot");
 
+                computeGameplay.Dispose();
+                Scenario.ObserveOutcome(computeCase, new {
+                    budget.ComputeDemand, cfg.TrainCompute, Running = Actor(limited,running).Detail.Charge,
+                    Released = Actor(limited,held).Detail.Charge
+                }, FarShoreServicesCase);
+
                 var aid=Start();
                 int shop=aid.CivicFixture(seat,Hull.Workshop,x,y);
                 var serviceLot=new RidgeSite(Actor(aid,shop));
                 int patient=aid.StageFar(seat,Hull.Thimble,serviceLot.ExitAt(0,board.Scale.Service(Hull.Thimble)),5);
                 int intact=aid.StageFar(seat,Hull.Worker,serviceLot.ExitAt(3,board.Scale.Service(Hull.Worker)));
+                string aidCase=$"WorkshopAid/seat-{seat}";
+                var aidGameplay=Scenario.TimedGameplay(aid,aidCase);
                 Require(!aid.Apply(seat,Action(shop,FieldOp.Service,intact)),"Repair accepted intact target");
                 Do(aid,shop,FieldOp.Service,patient);
                 Advance(aid,cfg.RepairTicks-1);
@@ -463,6 +523,13 @@ namespace Crossing
                 Require(Actor(aid,patient).Health==Actor(aid,patient).Maximum && aid.View(seat).Stock==cfg.StartAlloy-cfg.RepairCost &&
                     aid.View(seat).Events.Any(e=>e.Source==shop && e.Target==patient && e.Repaired==5),
                     "Workshop failed to restore the exact paid damage");
+
+                aidGameplay.Dispose();
+                Scenario.ObserveOutcome(aidCase, new {
+                    Health = Actor(aid,patient).Health, Maximum = Actor(aid,patient).Maximum,
+                    Paid = cfg.StartAlloy-aid.View(seat).Stock, Quoted = cfg.RepairCost,
+                    Repaired = aid.View(seat).Events.First(e=>e.Source==shop && e.Target==patient && e.Repaired==5).Repaired
+                }, FarShoreServicesCase);
 
                 int Incoming(bool deploy,bool moving,Hull kind=Hull.Worker,bool hold=false)
                 {
@@ -481,7 +548,13 @@ namespace Crossing
                     var hit=RidgeTactics.Incoming(view,view.Units.Single(c=>c.Id==crew));
                     Require(hit.Source==firer && hit.Covered==(!moving && (deploy || hold)),
                         "Cover report disagrees with deployed positions");
-                    return view.Events.Single(e=>e.Source==firer && e.Target==crew).Damage;
+                    int damage=view.Events.Single(e=>e.Source==firer && e.Target==crew).Damage;
+                    string posture=hold ? (deploy ? "stacked" : "planted") :
+                        moving ? "moving" : deploy ? "deployed" : "exposed";
+                    Scenario.ObserveOutcome($"Incoming/seat-{seat}/{kind}/{posture}", new {
+                        hit.Source, Firer = firer, hit.Covered, Damage = damage, cfg.CoverGuard
+                    }, FarShoreServicesCase);
+                    return damage;
                 }
                 int exposed=Incoming(false,false);
                 Require(Incoming(true,false)==Math.Max(1,(exposed*(100-cfg.CoverGuard)+50)/100) &&
@@ -498,6 +571,8 @@ namespace Crossing
                 int rim=pass.StageFar(seat,Hull.Eccentric,origin,5);
                 int a=pass.StageFar(rival,Hull.Worker,(origin.X,origin.Y+6000));
                 int b=pass.StageFar(rival,Hull.Worker,(origin.X+2300,origin.Y+6000));
+                string sweepCase=$"SweepPass/seat-{seat}";
+                using var sweepGameplay=Scenario.TimedGameplay(pass,sweepCase);
                 Require(!pass.Apply(seat,Action(rim,FieldOp.Sweep,rim)) && !pass.Apply(seat,Action(rim,FieldOp.Sweep,
                     Own(pass,rival,Hull.Base).Id)),"Sweep accepted a hidden or friendly target");
                 Do(pass,rim,FieldOp.Sweep,a);
@@ -532,6 +607,11 @@ namespace Crossing
                 Advance(pass,Actor(pass,rim).Detail.Total);
                 Require(Actor(pass,rim).Detail.Mode==FieldOp.None && Actor(pass,rim).Detail.Charge>0,
                     "Completed attack did not stop to cool");
+                Scenario.ObserveOutcome(sweepCase, new {
+                    First = shots[0].Target, Second = shots[1].Target, ExpectedFirst = a, ExpectedSecond = b,
+                    EnemyTarget = enemy.Target, EnemyPartner = enemy.Partner, Heat = Actor(pass,rim).Detail.Charge,
+                    Mode = Actor(pass,rim).Detail.Mode.ToString()
+                }, FarShoreServicesCase);
                 Console.WriteLine($"PASS Far Shore seat {seat} staged opposition, reserve, public ore haul and restart, " +
                     "survey qualification, grid, heat, doctrines, refit, service, deployed cover, sweep and seat packets");
             }

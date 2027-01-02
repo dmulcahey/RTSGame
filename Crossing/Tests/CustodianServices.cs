@@ -66,6 +66,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private const string CivicServicesCase = "RIDGE_ROLES.DuelChecks.CustodianServices";
+
         public static void CustodianServices()
         {
             var cfg = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 100),
@@ -174,6 +176,8 @@ namespace Crossing
             int worker = Own(d, seat, Hull.Worker).Id;
             Require(RidgeSiting.Ready(d.View(seat), worker, Hull.Clinic).Length > 0 &&
                 RidgeSiting.Ready(d.View(seat), worker, Hull.Hall).Length > 0, "Service sites before commissioning");
+            string predicate = $"{nameof(CivicBuilders)}/seat-{seat}/{(independent ? "independent" : "household")}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             int transition = RidgeActions.HouseholdTransition(cfg, 0);
             Require(RidgeActions.HouseholdDemand(cfg, transition - 1) == cfg.WorksReserve &&
                 RidgeActions.HouseholdDemand(cfg, transition) < cfg.WorksReserve &&
@@ -198,9 +202,14 @@ namespace Crossing
                 Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
                 Advance(d, cfg.WorksSeat);
             }
+            var openingPhase = d.View(seat).HomeWorks.Phase;
             int Build(Hull kind, int bx)
             {
-                d.StageReach(worker, new RidgeSite(0, seat, kind, bx, y).Approach(0));
+                var land = d.View(seat).Layout;
+                var lot = new RidgeSite(0, seat, kind, bx, y, scale: land.Scale);
+                var face = RidgeSiting.WorkFaces(land, lot)
+                    .First(p => d.OpenForStage(worker, p.X, p.Y));
+                d.StageReach(worker, face);
                 var view = d.View(seat);
                 string reason = RidgeSiting.Probe(view, worker, kind, bx, y);
                 Require(reason.Length == 0, "Civic build " + reason);
@@ -216,8 +225,21 @@ namespace Crossing
                 Require(!d.Apply(seat, new Directive(Maneuver.Train, hall, (int)Hull.Ward)), "Ward without a clinic");
                 Build(Hull.Clinic, x - 16000);
             }
-            d.StageReach(worker, (x, y - 25000));
-            foreach (var role in new[] { Hull.Ward, Hull.Cradle, Hull.Bailiff })
+            // Park the builder near the original dispatch area using the occupied ground.
+            // The chosen stand must leave the actual product doors available.
+            var roles = new[] { Hull.Ward, Hull.Cradle, Hull.Bailiff };
+            var hallSite = new RidgeSite(Actor(d, seat, hall));
+            var doors = roles.SelectMany(role => Enumerable.Range(0, RidgeSite.ExitCount)
+                .Select(i => (Kind: role, Point: RidgeConvoy.Door(hallSite, role, i)))).ToArray();
+            var occupied = d.OccupiedFixtureGround;
+            var preferred = (X: x, Y: y - 25000);
+            const int parkingRadius = 4 * RidgeMap.ReliefPitch;
+            var parking = SurveyStands(occupied, preferred)
+                .TakeWhile(p => Math.Max(Math.Abs(p.X - preferred.X), Math.Abs(p.Y - preferred.Y)) <= parkingRadius)
+                .First(p => d.OpenForStage(worker, p.X, p.Y) && doors.All(door =>
+                    !Duel.TargetOverlap(Hull.Worker, p.X, p.Y, door.Kind, door.Point.X, door.Point.Y, occupied.Scale)));
+            d.StageReach(worker, parking);
+            foreach (var role in roles)
             {
                 int paid = d.View(seat).Stock;
                 Order(d, seat, Maneuver.Train, hall, (int)role);
@@ -226,6 +248,13 @@ namespace Crossing
                 Require(ShelterPacket(d, seat).Stock == paid - cfg.Price(role) && crew.Crew.Originals == CrewInfo.Size &&
                     RidgeConvoy.Fits(d.View(seat).Layout, role, crew.X, crew.Y), "Unpaid, unstaffed or blocked output " + role);
             }
+            var viewAfterDispatch = d.View(seat);
+            Scenario.ObserveOutcome(predicate, new {
+                Independent = openingPhase == SitePhase.Isolated, Hall = hall,
+                Clinic = Own(d, seat, Hull.Clinic).Id,
+                Crews = viewAfterDispatch.Units.Count(c => c.Seat == seat &&
+                    (c.Kind == Hull.Ward || c.Kind == Hull.Cradle || c.Kind == Hull.Bailiff) && c.Crew.Originals == CrewInfo.Size)
+            }, CivicServicesCase);
         }
 
         private static void CivicPriority(RidgeMap board, int seat, int x, int y)
@@ -236,6 +265,8 @@ namespace Crossing
                 (GridField("clinicPower"), 2), (GridField("trainPower"), 2), (GridField("worksSeat"), 30));
             var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore, Side.FarShore, cfg, false, board);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic priority readiness");
+            string predicate = $"{nameof(CivicPriority)}/seat-{seat}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Advance(d, cfg.WorksSeat + 4);
             Require(d.View(seat).HomeWorks.Arrears == 4, "Underpowered homes accrued no arrears");
@@ -269,6 +300,9 @@ namespace Crossing
             d.CivicFixture(seat, Hull.Depot, x, y + 21000);
             d.Step();
             Require(d.View(seat).HomeWorks.Arrears == 0, "Restored depot failed to repay outstanding demand");
+            Scenario.ObserveOutcome(predicate, new {
+                LostDebt = disabled.Arrears, RebuiltDebt = rebuilt.Arrears, FinalDebt = d.View(seat).HomeWorks.Arrears, rebuilt.Online
+            }, CivicServicesCase);
         }
 
         private static void CivicPower(Duel d, int seat, int x, int y, int branch)
@@ -284,6 +318,8 @@ namespace Crossing
             int patient = d.CivicFixture(seat, Hull.Worker, first, y - 12500, 30);
             d.CivicFixture(1 - seat, Hull.Scout, x - 25500, y - 4000);
             int rare = d.View(seat).Rare;
+            string predicate = $"{nameof(CivicPower)}/seat-{seat}/{branch}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             Order(d, seat, Maneuver.Research, depot, branch);
             Advance(d, 30);
             var v = ShelterPacket(d, seat);
@@ -360,6 +396,10 @@ namespace Crossing
             int replacement = d.CivicFixture(seat, Hull.Clinic, first, y);
             Require(Actor(d, seat, replacement).Detail.Charge == 0 && d.View(seat).Doctrine == branch,
                 "Rebuilt clinic inherited stored power");
+            Scenario.ObserveOutcome(predicate, new {
+                Doctrine = d.View(seat).Doctrine, BeforeCharge = store, ClinicPower = cfg.ClinicPower,
+                ReplacementCharge = Actor(d, seat, replacement).Detail.Charge
+            }, CivicServicesCase);
         }
 
         private static void CivicSharing(Duel d, int seat, int x, int y)
@@ -371,6 +411,8 @@ namespace Crossing
             int link = d.CivicFixture(seat, Hull.Clinic, x, y);
             int lab = d.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
             int power = d.CivicFixture(seat, Hull.Depot, x + 10000, y + 21000);
+            string predicate = $"{nameof(CivicSharing)}/seat-{seat}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             Order(d, seat, Maneuver.Research, lab, 1);
             Advance(d, 30);
             int operatorId = 0;
@@ -403,6 +445,9 @@ namespace Crossing
             d.Step();
             Require(Actor(d, seat, b).Detail.Mode == FieldOp.None && d.CivicCircuit(b) == (true, 0),
                 "Lost shift operator kept reserving power");
+            var freed = d.CivicCircuit(b);
+            Scenario.ObserveOutcome(predicate, new { freed.Partner, Online = freed.Running,
+                Mode = Actor(d, seat, b).Detail.Mode.ToString() }, CivicServicesCase);
         }
 
         private static void CivicShot(Duel d, int attackerSeat, int gun, int victim)
@@ -419,6 +464,8 @@ namespace Crossing
             int first = d.CivicFixture(seat, Hull.Worker, x, y - 12500, 12);
             bool clinic = kind == Hull.Clinic;
             int ticks = d.Config.RepairTicks, cost = d.Config.RepairCost, money = d.View(seat).Stock;
+            string predicate = $"{nameof(CivicReserve)}/seat-{seat}/{kind}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             if (clinic)
             {
                 d.CivicFixture(seat, Hull.Depot, x, y + 21000);
@@ -462,6 +509,10 @@ namespace Crossing
             }
             CivicAction(d, seat, site, clinic ? FieldOp.StandDown : FieldOp.Pack);
             Require(Actor(d, seat, site).Standby == Standby.Ready, $"{kind} kept a stale reserve warning");
+            Scenario.ObserveOutcome(predicate, new {
+                InitialStock = money, HeldStock = v.Stock, Paid = cost, FinalStock = d.View(seat).Stock,
+                Held = held.Standby.ToString(), Final = Actor(d, seat, site).Standby.ToString()
+            }, CivicServicesCase);
         }
 
         private static void CivicWard(Duel d, int seat, int x, int y)
@@ -474,6 +525,8 @@ namespace Crossing
             int third = d.CivicFixture(seat, Hull.Worker, x + 7400, y + 4000, 12);
             int far = d.CivicFixture(seat, Hull.Worker, x - 28500, y, 5);
             int stock = d.View(seat).Stock;
+            string predicate = $"{nameof(CivicWard)}/seat-{seat}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             CivicAction(d, seat, ward, FieldOp.Deploy);
             Advance(d, ticks - 1);
             Require(!Actor(d, seat, ward).Detail.Deployed, "Ward cover without setup time");
@@ -540,6 +593,10 @@ namespace Crossing
             March(d, seat, ward, (x - 1000, y));
             Require(!Actor(d, seat, ward).Detail.Deployed && Actor(d, seat, ward).Detail.Fitted,
                 "March failed to clear cover or erased an earned qualification");
+            Scenario.ObserveOutcome(predicate, new {
+                Left = Actor(d, seat, left).Crew.Replacements, Right = Actor(d, seat, right).Crew.Replacements,
+                Deployed = Actor(d, seat, ward).Detail.Deployed, Fitted = Actor(d, seat, ward).Detail.Fitted
+            }, CivicServicesCase);
         }
 
         private static int CivicBerth(RidgeMap map) =>
@@ -555,6 +612,8 @@ namespace Crossing
             int rivalGun = d.CivicFixture(rival, Hull.Heavy, x + 15300, y);
             int cradle = d.CivicFixture(seat, Hull.Cradle, x, y);
             int far = d.CivicFixture(seat, Hull.Worker, x - 26000, y, 12);
+            string predicate = $"{nameof(CivicCradle)}/seat-{seat}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             CivicAction(d, seat, cradle, FieldOp.Recover, far, false);
             CivicAction(d, seat, cradle, FieldOp.Recover, vehicle, false);
             CivicAction(d, seat, cradle, FieldOp.BridgeKit, hall);
@@ -608,10 +667,16 @@ namespace Crossing
             Require(v.Evacuated == 1 && v.Residents.Length == 0 && v.Units.Single(c => c.Id == guest).Crew.Lineage == guest,
                 "Cradle evacuation failed or duplicated a guest");
             CivicAction(d, seat, cradle, FieldOp.Evacuate, post, false);
+            Scenario.ObserveOutcome(predicate, new {
+                v.Evacuated, Residents = v.Residents.Length, Guest = guest,
+                Lineage = v.Units.Single(c => c.Id == guest).Crew.Lineage, Rescued = saved.Crew.Replacements
+            }, CivicServicesCase);
         }
 
         private static void CivicHallExit(Duel d, int seat, int x, int y)
         {
+            string predicate = $"{nameof(CivicHallExit)}/seat-{seat}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Advance(d, d.Config.WorksSeat);
             int hall = d.CivicFixture(seat, Hull.Hall, x, y);
@@ -627,6 +692,10 @@ namespace Crossing
             Require(displaced.State == Work.Move &&
                 !Duel.BlocksCivicDoor(d.View(seat).Layout, site, Hull.Cradle, displaced.Kind, displaced.TargetX, displaced.TargetY),
                 "Bailiff ignored a large hull's deployment clearance");
+            Scenario.ObserveOutcome(predicate, new {
+                displaced.Id, State = displaced.State.ToString(),
+                Blocks = Duel.BlocksCivicDoor(d.View(seat).Layout, site, Hull.Cradle, displaced.Kind, displaced.TargetX, displaced.TargetY)
+            }, CivicServicesCase);
         }
 
         private static void CivicBailiff(Duel d, int seat, int x, int y)
@@ -638,6 +707,8 @@ namespace Crossing
             int gun = d.CivicFixture(rival, Hull.Heavy, door.X + Math.Sign(door.X - x) * 8000, door.Y + 4000);
             int worker = d.CivicFixture(rival, Hull.Worker, door.X, door.Y, 12);
             int money = d.View(seat).Stock;
+            string predicate = $"{nameof(CivicBailiff)}/seat-{seat}";
+            using var gameplay = Scenario.TimedGameplay(d, predicate);
             CivicAction(d, seat, officer, FieldOp.Dislodge, gun, false);
             CivicAction(d, seat, officer, FieldOp.Dislodge, worker);
             March(d, rival, worker, (door.X + Math.Sign(door.X - x) * 3500, door.Y));
@@ -676,6 +747,11 @@ namespace Crossing
             Advance(d, 70);
             Require(!At(Actor(d, rival, healthy), door) && d.View(seat).Stock == v.Stock, "Bailiff displacement or price");
             CivicAction(d, seat, officer, FieldOp.Dislodge, healthy, false);
+            Scenario.ObserveOutcome(predicate, new {
+                Source = worker, Captured = captured.Id, captured.Seat, captured.Health,
+                captured.Crew.Members, Before = money, After = v.Stock,
+                Fee = RidgeGrid.CaptureCost(d.Config.Price(Hull.Worker), d.Config)
+            }, CivicServicesCase);
         }
     }
 }

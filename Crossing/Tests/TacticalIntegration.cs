@@ -499,6 +499,9 @@ namespace Crossing
             Console.WriteLine("PASS crew actions and command sight cost for both seats and three hulls.");
         }
 
+        private static void ObserveTactical(string family,string predicate,object facts) =>
+            Scenario.ObserveOutcome(predicate,facts,$"RIDGE_ROLES.DuelChecks.{family}");
+
         internal static void TacticalSignals()
         {
             for(int seat=0;seat<2;seat++) TacticalSignal(seat);
@@ -896,15 +899,19 @@ namespace Crossing
             byte[]? opening=null;
             foreach(bool survive in new[]{false,true})
             {
-                var normal=RainVolley(survey,10,survive);
+                string predicate=$"TacticalVolley/{(survive?"survives":"lethal")}";
+                var normal=RainVolley(survey,10,survive,predicate);
                 opening??=normal.Opening;
                 Require(opening.SequenceEqual(normal.Opening),"Volley survival branches changed the occupied opening");
+                var samples=new List<TacticalRainSample>{normal.Sample};
                 foreach(int speed in new[]{37,80})
                 {
-                    var fast=RainVolley(survey,speed,survive);
+                    var fast=RainVolley(survey,speed,survive,predicate);
                     Require(opening.SequenceEqual(fast.Opening),"Playback speed changed the occupied opening");
                     Require(fast.Packets.SequenceEqual(normal.Packets),"Playback changed the volley or service");
+                    samples.Add(fast.Sample);
                 }
+                ObserveTactical(nameof(TacticalVolley),predicate,new { Samples=samples });
             }
             Console.WriteLine("PASS matched Watch 1x/3.7x/8x crest, rain, simultaneous last rounds, private repairs, lethal and surviving crews.");
         }
@@ -948,8 +955,13 @@ namespace Crossing
                     report.Units.Single(c=>c.Id==emitter).JammerId==0 &&
                     ShelterPacket(d,other).Units.Single(c=>c.Id==scout).JammerId==0,
                     "Signal warning, enemy privacy or loss of long scan");
+                int jammer=report.Units.Single(c=>c.Id==scout).JammerId;
+                bool disclosed=report.Units.Any(c=>c.Id==hidden);
+                int? invalidEmitters=null;
+                bool? recovered=null;
                 if(disrupt)
                 {
+                    int invalid=0;
                     var own=report.Units.Single(c=>c.Id==scout);
                     foreach(int badId in new[]{-1,scout,patrol,hidden})
                     {
@@ -957,11 +969,13 @@ namespace Crossing
                         bool rejected=false;
                         try { SeatPacket(report); } catch(InvalidDataException) { rejected=true; }
                         Require(rejected,"Invalid emitter identity passed the wire");
+                        if(rejected) invalid++;
                     }
+                    invalidEmitters=invalid;
                     Order(d,other,Maneuver.Signal,emitter,0);
                     var clear=ShelterPacket(d,bank);
-                    Require(clear.Units.Any(c=>c.Id==hidden) &&
-                        clear.Units.Single(c=>c.Id==scout).JammerId==0,"Scan never recovered");
+                    recovered=clear.Units.Any(c=>c.Id==hidden) && clear.Units.Single(c=>c.Id==scout).JammerId==0;
+                    Require(recovered==true,"Scan never recovered");
                     Order(d,other,Maneuver.Signal,emitter,1);
                     report=ShelterPacket(d,bank);
                 }
@@ -972,6 +986,9 @@ namespace Crossing
                     return ok;
                 });
                 Require(picked==(disrupt?emitter:decoy),$"Guard target {picked}, wanted {(disrupt?emitter:decoy)}");
+                ObserveTactical(nameof(TacticalSignals),$"TacticalSignals/seat-{bank}/disrupt-{(disrupt?"on":"off")}",
+                    new { Seat=bank,Emitter=emitter,Decoy=decoy,Jammer=jammer,Disclosed=disclosed,Picked=picked,
+                        Recovered=recovered,InvalidEmitters=invalidEmitters });
             }
             // A radio outside optical range can disclose a compass sector,
             // never its operator. Fork before either broadcast and compare
@@ -1005,9 +1022,14 @@ namespace Crossing
                     Actor(blind,bank,listen).JammerId==0 && blind.ControllerCues(bank).SequenceEqual(read.ForestCues) &&
                     !blind.Apply(bank,new Directive(Maneuver.Attack,Own(blind,bank,Hull.Patrol).Id,signal)),
                     "Unseen signal supplied a target or emitter identity");
+                string predicate=$"TacticalSignals/seat-{bank}/heard-{(heard?"on":"off")}";
+                void Observe(string? bearing) => ObserveTactical(nameof(TacticalSignals),predicate,
+                    new { Seat=bank,Revealed=read.ReportedContact(signal)!=null,Cues=read.ForestCues.Length,
+                        AddedBytes=packet.Length-quiet.Length,Bearing=bearing });
                 if(!heard)
                 {
                     Require(quiet.SequenceEqual(packet),"Distant signal changed an unauthorized seat packet");
+                    Observe(null);
                     continue;
                 }
                 var cue=read.ForestCues.Single();
@@ -1021,6 +1043,7 @@ namespace Crossing
                     System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(at+2))==listen &&
                     quiet.AsSpan(at+1).SequenceEqual(packet.AsSpan(at+2+sizeof(int))),
                     "Passive bearing disclosed extra information");
+                Observe(cue.Bearing);
             }
             Console.WriteLine($"PASS tactical signal bank {bank}, hidden control, active scan loss and guard response.");
         }
@@ -1035,7 +1058,7 @@ namespace Crossing
                 1 => "tactical-scout-report-1",
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
-            var (d,values)=Scenario.Situation.LoadTimeline<ScoutReportOutputs>(__preparedRecipe);
+            var (d,values)=Scenario.Situation.LoadTimeline<ScoutReportOutputs>(__preparedRecipe,startGameplay:false);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var cfg=d.Config;
             int other=1-bank;
@@ -1057,16 +1080,22 @@ namespace Crossing
                       select (Here:here,Outside:outside,Limit:limit,Away:away)).First();
             int scout=d.StageLandmarkActor(bank,Hull.Scout,lane.Here.X,lane.Here.Y);
             int rival=d.StageLandmarkActor(other,Hull.Worker,lane.Outside.X,lane.Outside.Y);
+            int began=d.Tick;
+            string predicate=$"TacticalScoutReports/seat-{bank}";
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
+            var observations=new List<TacticalSightSample>();
             void Check(bool active,int expected,bool seen)
             {
                 var report=ShelterPacket(d,bank);
                 var eye=report.Units.Single(c=>c.Id==scout);
                 var target=Actor(d,other,rival);
-                Require(eye.Detail.Deployed==active && RidgeAdvance.Sight(report,eye)==expected &&
-                    RidgeTactics.Sight(report,eye,target.X,target.Y)==expected &&
-                    RidgeVision.Current(report,target.X,target.Y)==seen &&
-                    report.Units.Any(c=>c.Id==rival)==seen,
+                var sample=new TacticalSightSample(d.Tick,eye.Detail.Deployed,RidgeAdvance.Sight(report,eye),
+                    RidgeTactics.Sight(report,eye,target.X,target.Y),RidgeVision.Current(report,target.X,target.Y),
+                    report.Units.Any(c=>c.Id==rival));
+                Require(sample.Active==active && sample.Radius==expected && sample.TargetRadius==expected &&
+                    sample.Visible==seen && sample.Reported==seen,
                     $"Stationary scout disagreed with the seat report on bank {bank} at {d.Tick}");
+                observations.Add(sample);
             }
             Check(false,10000,false);
             Require(!d.Apply(other,new Directive(Maneuver.Operate,scout,(int)FieldOp.Service)),
@@ -1076,9 +1105,9 @@ namespace Crossing
             d.SetObserverFixture(rival,lane.Limit);
             Check(true,13000,true);
             var peer=ShelterPacket(d,other);
-            Require(RidgeAdvance.Sight(peer,peer.Units.Single(c=>c.Id==scout))==0 &&
-                RidgeAdvance.Observe(cfg,0,peer.Own,Hull.Scout,RidgeAdvance.Optics,false,true).Radius==16000,
-                "Opponent-owned observer or compounded optical gain");
+            int enemyRadius=RidgeAdvance.Sight(peer,peer.Units.Single(c=>c.Id==scout));
+            int optics=RidgeAdvance.Observe(cfg,0,peer.Own,Hull.Scout,RidgeAdvance.Optics,false,true).Radius;
+            Require(enemyRadius==0 && optics==16000,"Opponent-owned observer or compounded optical gain");
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.StandDown);
             Check(false,10000,false);
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.Service);
@@ -1090,8 +1119,12 @@ namespace Crossing
             Check(true,6500,false);
             Advance(d,3*cfg.WeatherTicks);
             Check(true,13000,true);
+            ObserveTactical(nameof(TacticalScoutReports),predicate,new { Seat=bank,Started=began,Ended=d.Tick,
+                WeatherTicks=cfg.WeatherTicks,EnemyRadius=enemyRadius,Optics=optics,Checks=observations });
             Console.WriteLine($"PASS bank {bank} stationed sight boundary, owner, stand down, march, rain and daylight.");
         }
+
+        private sealed record TacticalSightSample(int Tick,bool Active,int Radius,int TargetRadius,bool Visible,bool Reported);
 
         private static void TacticalAngles(int bank)
         {
@@ -1135,11 +1168,17 @@ namespace Crossing
                 int range=Enumerable.Range(1,cfg.Reach(Hull.Patrol)/stride)
                     .Select(i=>i*stride).First(r=>RidgeTactics.CanFace(map,victim.X,victim.Y,
                         victim.X+dx*r,victim.Y+dy*r));
+                bool layered=ReferenceEquals(cfg,stacked);
+                string heading=sector>0?"front":sector==0?"side":"rear";
+                string predicate=$"TacticalFiringAngles/seat-{bank}/{(layered?"stacked":"ordinary")}/{(edge?"edge":"open")}/{heading}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate);
                 Order(d,bank,Maneuver.Face,heavy,victim.X+dx*range,victim.Y+dy*range);
                 Order(d,1-bank,Maneuver.Attack,guard,heavy);
                 d.Step();
                 int pct=Math.Max(0,100+(sector>0?-cfg.FrontalGuard:sector<0?cfg.FlankExposure:0)-(edge?cfg.CoverGuard:0));
-                int damage=(cfg.Shot(Hull.Patrol,Hull.Heavy,25)*pct+50)/100;
+                int raw=cfg.Shot(Hull.Patrol,Hull.Heavy,25);
+                int damage=(raw*pct+50)/100;
                 var firing=ShelterPacket(d,bank);
                 var intact=firing.Units.Single(c=>c.Id==heavy);
                 var angle=RidgeTactics.Incoming(firing,intact);
@@ -1151,6 +1190,9 @@ namespace Crossing
                     hit.Damage==damage && hit.Outcome==(damage==0?RidgeImpactOutcome.ZeroHull:RidgeImpactOutcome.Hull) &&
                     victim.Health-after.Health==damage && impact.Damage==damage && impact.Outcome==hit.Outcome,
                     $"Incoming angle report {angle} vs {pct}% and damage {damage}");
+                ObserveTactical(nameof(TacticalFiringAngles),predicate,new { Seat=bank,angle.Sector,angle.Covered,
+                    angle.Percent,Raw=raw,Damage=impact.Damage,Lost=victim.Health-after.Health,
+                    Outcome=impact.Outcome.ToString(),Started=began,Launch=firing.Tick,Hit=hit.Tick,Ended=d.Tick });
             }
             Console.WriteLine($"PASS tactical bearing bank {bank}, armour and edge versus open incoming fire.");
         }
@@ -1165,7 +1207,7 @@ namespace Crossing
                 1 => "hidden-bearing-1",
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
-            var (d,values)=Scenario.Situation.LoadTimeline<HiddenBearingOutputs>(__preparedRecipe);
+            var (d,values)=Scenario.Situation.LoadTimeline<HiddenBearingOutputs>(__preparedRecipe,startGameplay:false);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var map=d.OccupiedFixtureGround;
             int other=1-bank;
@@ -1183,14 +1225,17 @@ namespace Crossing
                       select (Here:here,There:there)).First();
             int gun=d.StageCrossingActor(bank,Hull.Patrol,lane.Here.X,lane.Here.Y);
             int target=d.StageLandmarkActor(other,Hull.Scout,lane.There.X,lane.There.Y);
+            string predicate=$"TacticalBearings/seat-{bank}";
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             Order(d,bank,Maneuver.Attack,gun,target);
             d.Step();
             var shot=CompleteGuardStrike(d,bank,gun,target);
-            CheckHiddenBearing(ShelterPacket(d,other),gun,target,shot);
+            CheckHiddenBearing(ShelterPacket(d,other),gun,target,shot,predicate, began,d.Tick);
             Console.WriteLine($"PASS bank {bank} hidden uphill fire has no disclosed origin or bearing.");
         }
 
-        private static void CheckHiddenBearing(DuelView low,int gun,int target,BattleEvent shot)
+        private static void CheckHiddenBearing(DuelView low,int gun,int target,BattleEvent shot,string predicate,int began,int ended)
         {
             // An occupied HQ can legitimately hit this same target. Its
             // instant fire has no bearing on the privacy of this projectile.
@@ -1218,6 +1263,11 @@ namespace Crossing
                 incoming.Source!=gun && visibleSources.Contains(incoming.Source) && incoming.Sector==0,
                 $"Incoming cue {incoming} does not match the visible firing sources " +
                 $"[{string.Join(",",visibleSources)}] for Scout #{target}");
+            ObserveTactical(nameof(TacticalBearings),predicate,new { Seat=1-low.Seat, Gun=gun, impact.Source,
+                impact.LaunchSerial, impact.Damage, Hidden=low.ReportedContact(gun)==null,
+                CollapsedOrigin=(impact.X,impact.Y,impact.Z)==(impact.TX,impact.TY,impact.TZ),
+                CueSource=incoming.Source,CueSector=incoming.Sector,VisibleSources=visibleSources,
+                Started=began,Hit=impact.Tick,Ended=ended });
         }
 
         // Keep both units inside their nominal sight and firing range. Only
@@ -1232,13 +1282,16 @@ namespace Crossing
                 1 => "tactical-walking-crest-1",
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
-            var (d,values)=Scenario.Situation.LoadTimeline<WalkingCrestOutputs>(__preparedRecipe);
+            var (d,values)=Scenario.Situation.LoadTimeline<WalkingCrestOutputs>(__preparedRecipe,startGameplay:false);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var cfg=d.Config;
             var lane=TacticalCrest(d,bank,Hull.Patrol,24000,4000);
             int other=1-bank;
             int guard=d.StageCrossingActor(bank,Hull.Patrol,lane.Watch.X,lane.Watch.Y);
             int rival=d.StageCrossingActor(other,Hull.Patrol,lane.Hidden.X,lane.Hidden.Y);
+            string predicate=$"TacticalCrests/seat-{bank}";
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             foreach(int s in new[]{bank,other})
                 Order(d,s,Maneuver.Stance,s==bank?guard:rival,(int)FirePolicy.Hold);
             d.Step();
@@ -1247,6 +1300,7 @@ namespace Crossing
                 !d.Apply(bank,new Directive(Maneuver.Attack,guard,rival)),"Crest exposed a hidden order");
             March(d,other,rival,lane.Visible);
             Until(d,15*Duel.Rate,Visible,"Sight never opened over the lip");
+            int acquired=d.Tick;
             // A legal first report does not place a marching target at the
             // surveyed firing endpoint. Finish the ordinary march before
             // testing the Guard's independent firing opportunity there.
@@ -1289,7 +1343,11 @@ namespace Crossing
             for(int i=0;i<flightTicks;i++) HiddenTick();
             int hp=Actor(d,other,rival).Health;
             for(int i=0;i<2*gun.Period;i++) HiddenTick();
-            Require(Actor(d,other,rival).Health==hp,"Shot through the closed crest");
+            int final=Actor(d,other,rival).Health;
+            Require(final==hp,"Shot through the closed crest");
+            ObserveTactical(nameof(TacticalCrests),predicate,new { Seat=bank,Started=began,Acquired=acquired,
+                Launched=firing.Tick,Lost=loss,Settled=final,Before=hp,GuardTarget=gun.AttackId,
+                GuardFiring=gun.FiringAt,Hidden=after.ReportedContact(rival)==null,Ended=d.Tick });
             Console.WriteLine($"PASS moving crest bank {bank}, legal shot, retreat, focus cancellation.");
         }
 
@@ -1753,7 +1811,11 @@ namespace Crossing
             return route;
         }
 
-        private static (byte[] Opening,byte[] Packets) RainVolley(RidgeMap board,int speed,bool survive)
+        private sealed record TacticalRainSample(int Speed,int Started,int Ended,int HitCount,int Lethal,int Repaired,
+            int[] OwnedRepairs,string Opening,string Reports,bool HiddenInRain);
+
+        private static (byte[] Opening,byte[] Packets,TacticalRainSample Sample) RainVolley(
+            RidgeMap board,int speed,bool survive,string predicate)
         {
             var cfg=Preset((GridField("weatherTicks"),300),(GridField("rainSight"),50),
                 (GridField("repairTicks"),3),(GridField("magazine"),1),(GridField("Heavy.damage"),20));
@@ -1788,6 +1850,8 @@ namespace Crossing
             // Normal playback takes three reads. Accelerated playback can
             // cross multiple ticks in a frame, including the sight change.
             int frames=speed==10?3:1;
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,$"{predicate}/speed-{speed}");
             for(int step=0;step<frames;step++)
             {
                 long perFrame=(10000000L*cfg.RepairTicks+frames*speed*Duel.Rate-1)/(frames*speed*Duel.Rate);
@@ -1799,18 +1863,22 @@ namespace Crossing
                         Actor(d,s,guns[s]).Rounds==1,"Early cooldown shot or repair");
                 }
             }
-            Require(watch.Observe(0).Units.All(c=>c.Id!=traveller),"Rain did not end shelf contact");
+            bool hidden=watch.Observe(0).Units.All(c=>c.Id!=traveller);
+            Require(hidden,"Rain did not end shelf contact");
             var all=watch.Observe(RidgeWatch.All);
-            Require(all.Tick==cfg.WeatherTicks && all.Events.Count(e=>e.Damage==shot && e.Lethal!=survive)==2 &&
-                all.Events.Count(e=>e.Repaired>0)==(survive?2:0),"Mutual salvo and repairs at rain");
+            var hits=all.Events.Where(e=>e.Damage==shot && e.Lethal!=survive).ToArray();
+            int repaired=all.Events.Count(e=>e.Repaired>0);
+            Require(all.Tick==cfg.WeatherTicks && hits.Length==2 && repaired==(survive?2:0),"Mutual salvo and repairs at rain");
+            var ownedRepairs=new int[2];
             using var packets=new MemoryStream();
             foreach(int seat in new[]{0,1})
             {
                 var report=watch.Observe(seat);
+                ownedRepairs[seat]=report.Events.Count(e=>e.Repaired>0 && e.Source==hands[seat]);
                 Require(report.Units.All(c=>c.Id!=hands[1-seat]) &&
                     report.Events.Count(e=>e.Damage==shot && e.Tick==all.Tick)==2 &&
                     report.Stock==cfg.StartAlloy-(survive?cfg.RepairCost:0) &&
-                    report.Events.Count(e=>e.Repaired>0 && e.Source==hands[seat])==(survive?1:0) &&
+                    ownedRepairs[seat]==(survive?1:0) &&
                     report.Events.All(e=>e.Repaired==0 || e.Source==hands[seat]),"Fog or repair double-spend");
                 if(survive)
                 {
@@ -1823,7 +1891,9 @@ namespace Crossing
                     "Crew loss or resurrection on a lethal repair tick");
                 packets.Write(SeatPacket(report));
             }
-            return (opening,packets.ToArray());
+            var reports=packets.ToArray();
+            return (opening,reports,new TacticalRainSample(watch.SpeedTenths,began,d.Tick,hits.Length,
+                hits.Count(hit=>hit.Lethal),repaired,ownedRepairs,ScenarioFiles.Hash(opening),ScenarioFiles.Hash(reports),hidden));
         }
     }
 }
