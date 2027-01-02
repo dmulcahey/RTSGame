@@ -837,6 +837,8 @@ namespace Crossing
                     "After original common opening factory; before next original test operation", assertionTrace:true));
                 recipes.Add("hidden-bearing-1", DefineTimeline<global::Crossing.DuelChecks.HiddenBearingOutputs>("hidden-bearing-1",
                     "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("field-reports", DefineTimeline<global::Crossing.DuelChecks.FieldReportsOutputs>("field-reports",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
                 return recipes;
             }
 

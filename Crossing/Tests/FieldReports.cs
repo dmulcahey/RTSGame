@@ -9,9 +9,12 @@ namespace Crossing
     {
         // Full Watch and the west seat share a numeric index. Their access to
         // unit details, residents and orders must never become interchangeable.
+        internal sealed record FieldReportsOutputs();
+
         public static void FieldReports()
         {
-            var d=DeployedMatch(Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1)));
+            var (d,values)=Scenario.Situation.LoadTimeline<FieldReportsOutputs>("field-reports");
+            using var __assertions=Scenario.Situation.PreparationAssertions("field-reports");
             Scenario.Audience(d);
             int[] crew=new int[2], post=new int[2];
             for(int seat=0;seat<2;seat++)

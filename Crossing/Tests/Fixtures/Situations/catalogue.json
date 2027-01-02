@@ -756,6 +756,9 @@
     "RIDGE_ROLES.DuelChecks.EscortBoundaryRejoin": [
       "escort-screened-rejoin"
     ],
+    "RIDGE_ROLES.DuelChecks.FieldReports": [
+      "field-reports"
+    ],
     "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.115bdecb5bc118a984b0": [
       "landmark-return-trip-check-1"
     ],
