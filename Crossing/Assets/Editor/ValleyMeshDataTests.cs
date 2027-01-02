@@ -1024,11 +1024,11 @@ namespace Crossing.Editor
             return found;
         }
 
-        // A caller testing an exact bearing never gets a rotated substitute.
-        internal static ShoreSite Berth(RidgeMap map,int? seat,int? bearing,Func<ShoreSite,bool>? accept=null)
+        // This fixture samples a mainland bank at the requested bearing. The dock owner is independent.
+        internal static ShoreSite Berth(RidgeMap map,int? bank,int? bearing,Func<ShoreSite,bool>? accept=null)
         {
-            if(TryBerth(map,seat,bearing,accept,out var site,out string evidence)) return site;
-            throw new InvalidOperationException($"Missing tidal test site {seat?.ToString()??"either bank"} at " +
+            if(TryBerth(map,bank,bearing,accept,out var site,out string evidence)) return site;
+            throw new InvalidOperationException($"Missing tidal test site {bank?.ToString()??"either bank"} at " +
                 $"{bearing?.ToString()??"survey heading"}. {evidence}");
         }
 
